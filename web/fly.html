@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MetaMining — Immersive claim space</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --ink: #0e1116;
+  --panel: #151a22;
+  --panel-2: #1b212c;
+  --line: #262d3a;
+  --text: #e9e4d6;
+  --dim: #8b93a3;
+  --gold: #d9a13b;
+  --gold-deep: #8a6420;
+  --teal: #4cc2a8;
+  --bad: #d0684b;
+  --sky: #38bdf8;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  background: var(--ink);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+/* ---- top bar ---- */
+.topbar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 6;
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 14px;
+  background: rgba(14, 17, 22, 0.86);
+  border-bottom: 1px solid var(--line);
+  border-top: 3px solid var(--gold-deep);
+}
+.topbar .back {
+  color: var(--dim); text-decoration: none; font-size: 13px; white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px;
+}
+.topbar .back:hover { color: var(--text); border-color: var(--gold-deep); }
+.topbar h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: 0.2px; }
+.topbar h1 .sub { color: var(--dim); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.badge {
+  font-size: 11px; padding: 2px 10px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--line); color: var(--dim);
+}
+.badge.live { color: #0e1116; background: var(--teal); border-color: var(--teal); font-weight: 700; }
+.badge.demo { color: var(--gold); border-color: var(--gold-deep); }
+.topbar .spacer { flex: 1; }
+.hud { font-family: var(--mono); font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+.hud b { color: var(--text); font-weight: 600; }
+
+/* ---- generic panel ---- */
+.panel {
+  position: fixed; z-index: 5;
+  background: rgba(21, 26, 34, 0.92);
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.panel h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); font-weight: 650; letter-spacing: 0.4px; }
+.panel h2:not(:first-child) { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+
+/* ---- left: journal roster ---- */
+#roster { top: 62px; left: 12px; width: 264px; }
+#roster-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
+.jrow {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+  background: var(--panel-2); font-size: 12px;
+}
+.jrow .chip { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.jrow .meta { flex: 1; min-width: 0; }
+.jrow .meta .t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jrow .meta .s { display: block; color: var(--dim); font-size: 11px; font-family: var(--mono); }
+.jrow input[type="checkbox"] { accent-color: var(--teal); width: 15px; height: 15px; flex: none; }
+.jrow .solo {
+  flex: none; font-size: 10.5px; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent; color: var(--dim); cursor: pointer;
+}
+.jrow .solo.on { color: #0e1116; background: var(--gold); border-color: var(--gold); font-weight: 700; }
+.jrow.off { opacity: 0.45; }
+.empty { color: var(--dim); font-size: 12px; padding: 6px 2px; }
+.rowline { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12.5px; }
+.rowline select {
+  flex: 1; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font-size: 12.5px;
+}
+.checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 12.5px; }
+.checks label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.checks input { accent-color: var(--teal); }
+#compare-table { width: 100%; border-collapse: collapse; font-size: 11px; font-family: var(--mono); }
+#compare-table th { color: var(--dim); font-weight: 600; text-align: right; padding: 2px 4px; }
+#compare-table th:first-child, #compare-table td:first-child { text-align: left; }
+#compare-table td { padding: 2px 4px; text-align: right; border-top: 1px solid var(--line); }
+#compare-table td:first-child { white-space: nowrap; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+#compare-table .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+#pairwise { font-size: 11px; font-family: var(--mono); color: var(--dim); margin-top: 6px; }
+#pairwise div { padding: 1px 0; }
+#strike-feed { max-height: 118px; overflow-y: auto; margin-top: 2px; }
+#strike-feed .srow {
+  font-size: 11px; font-family: var(--mono); color: var(--text);
+  padding: 2px 4px; border-radius: 6px; cursor: pointer;
+}
+#strike-feed .srow:hover { background: var(--panel-2); }
+#run-dot { font-size: 11.5px; font-family: var(--mono); color: var(--dim); min-width: 52px; }
+/* presentation mode: chrome gone, world only */
+body.present .panel, body.present #deck, body.present .topbar, body.present #doc-cap { display: none; }
+
+/* ---- right: selection detail ---- */
+#detail { top: 62px; right: 12px; width: 288px; }
+#detail[hidden] { display: none; }
+#detail .k { color: var(--dim); font-size: 11px; }
+#detail .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 1px 0; }
+#detail .kv b { font-family: var(--mono); font-weight: 600; }
+#detail .txt { font-size: 12px; margin-top: 8px; max-height: 180px; overflow-y: auto; color: var(--text); }
+#detail .close { float: right; background: none; border: none; color: var(--dim); cursor: pointer; font-size: 14px; }
+#detail .flyto { margin-top: 8px; width: 100%; }
+.goldtag { color: var(--gold); font-weight: 700; }
+
+/* ---- bottom flight deck ---- */
+#deck {
+  position: fixed; z-index: 5; left: 50%; transform: translateX(-50%); bottom: 12px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+  background: rgba(21, 26, 34, 0.92);
+  border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px;
+  max-width: calc(100vw - 24px);
+}
+#deck .grp { display: flex; align-items: center; gap: 6px; }
+#deck .sep { width: 1px; height: 22px; background: var(--line); }
+#deck .lbl { font-size: 11px; color: var(--dim); }
+button, .btn {
+  font-size: 12.5px; padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  white-space: nowrap;
+}
+button:hover { border-color: var(--gold-deep); }
+button.on { background: var(--teal); border-color: var(--teal); color: #0e1116; font-weight: 700; }
+button.tour { border-color: var(--gold-deep); color: var(--gold); }
+button.tour:hover { background: var(--gold-deep); color: #fff; }
+button:disabled { opacity: 0.4; cursor: default; }
+#scrub { width: 180px; accent-color: var(--gold); }
+#step-read { font-family: var(--mono); font-size: 11.5px; color: var(--dim); min-width: 86px; }
+#tour-read { font-family: var(--mono); font-size: 11.5px; color: var(--gold); min-width: 0; }
+#speed { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; padding: 3px 4px; }
+
+/* ---- help overlay ---- */
+#help {
+  position: fixed; z-index: 9; top: 62px; left: 50%; transform: translateX(-50%);
+  width: min(420px, calc(100vw - 32px));
+  background: var(--panel); border: 1px solid var(--gold-deep); border-radius: 12px;
+  padding: 14px 16px; font-size: 13px;
+}
+#help[hidden] { display: none; }
+#help h2 { margin: 0 0 8px; font-size: 14px; }
+#help table { width: 100%; border-collapse: collapse; }
+#help td { padding: 2px 4px; vertical-align: top; }
+#help td:first-child { font-family: var(--mono); color: var(--gold); white-space: nowrap; width: 130px; }
+
+/* ---- error overlay ---- */
+#err {
+  position: fixed; z-index: 20; left: 50%; top: 40%; transform: translate(-50%, -50%);
+  max-width: min(520px, calc(100vw - 40px));
+  background: var(--panel); border: 1px solid var(--bad); border-radius: 12px;
+  padding: 16px 18px; font-size: 13px;
+}
+#err[hidden] { display: none; }
+
+/* ---- documentary captions ---- */
+#doc-cap {
+  position: fixed; z-index: 6; left: 50%; transform: translateX(-50%); bottom: 86px;
+  width: min(540px, calc(100vw - 32px));
+  background: rgba(21, 26, 34, 0.94);
+  border: 1px solid var(--gold-deep); border-radius: 12px;
+  padding: 12px 18px 12px;
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+#doc-cap.show { opacity: 1; }
+#doc-cap .act { font-size: 11px; color: var(--dim); font-family: var(--mono); }
+#doc-cap h3 { margin: 2px 0 4px; font-size: 16px; color: var(--gold); }
+#doc-cap p { margin: 0; font-size: 13px; color: var(--text); }
+#err strong { color: var(--bad); }
+#err pre { font-size: 11px; color: var(--dim); white-space: pre-wrap; margin: 8px 0 0; }
+
+/* ---- mobile sheets ---- */
+#sheet-btns { display: none; }
+@media (max-width: 760px) {
+  .topbar h1 .sub, .hud { display: none; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 8px 10px; row-gap: 6px; }
+  .topbar h1 { font-size: 13px; flex: 1; min-width: 120px; }
+  .topbar .back { font-size: 11px; padding: 4px 10px; }
+  .badge { font-size: 10px; }
+  #btn-mode, #btn-help, #btn-journals, #btn-info { font-size: 11px; padding: 4px 10px; }
+  .panel { top: auto; bottom: 86px; max-height: 44vh; width: min(300px, calc(100vw - 24px)); }
+  #roster { top: auto; bottom: 248px; left: 12px; }
+  #detail { top: auto; bottom: 248px; right: 12px; }
+  .panel.shut { display: none; }
+  #sheet-btns { display: flex; gap: 8px; }
+  #scrub { width: 110px; }
+  #deck { gap: 6px; padding: 6px 10px; bottom: 8px; }
+  #deck .sep { display: none; }
+  #doc-cap { bottom: 168px; padding: 10px 14px; }
+}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/": "./vendor/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<header class="topbar">
+  <a class="back" href="/index.html">← Dashboard</a>
+  <h1>Immersive claim space <span class="sub">multi-journal 3D compare &amp; flythrough</span></h1>
+  <span class="badge" id="src-badge">connecting…</span>
+  <span class="hud" id="hud">—</span>
+  <div class="spacer"></div>
+  <div id="sheet-btns">
+    <button id="btn-journals" type="button">Journals</button>
+    <button id="btn-info" type="button">Info</button>
+  </div>
+  <button id="btn-mode" type="button" title="Toggle orbit / fly (F)">Fly: off</button>
+  <button id="btn-help" type="button" title="Controls">?</button>
+</header>
+
+<aside class="panel" id="roster" aria-label="Journals">
+  <h2>JOURNALS — OVERLAY &amp; COMPARE</h2>
+  <div class="rowline"><input id="roster-filter" type="text" placeholder="Filter concept, model, file…" autocomplete="off"
+    aria-label="Filter journals" style="flex:1;background:var(--panel-2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px"></div>
+  <div id="roster-list"><div class="empty">Loading archive…</div></div>
+  <h2>ELEVATION</h2>
+  <div class="rowline"><label for="metric" style="flex:none">Z axis</label>
+    <select id="metric">
+      <option value="novelty">Novelty</option>
+      <option value="pca_z">PCA-Z depth</option>
+      <option value="coherence">Coherence</option>
+      <option value="density">Density</option>
+    </select>
+  </div>
+  <h2>LAYERS</h2>
+  <div class="checks">
+    <label><input type="checkbox" id="tgl-trails" checked> Trails</label>
+    <label><input type="checkbox" id="tgl-gold" checked> Gold</label>
+    <label><input type="checkbox" id="tgl-grid" checked> Grid</label>
+    <label><input type="checkbox" id="tgl-dust" checked> Dust</label>
+    <label><input type="checkbox" id="tgl-terrain"> Terrain</label>
+    <label><input type="checkbox" id="tgl-flow" checked> Flow</label>
+    <label><input type="checkbox" id="tgl-labels"> Labels</label>
+  </div>
+  <h2>SHAPE — LOOPS · VOID · BASINS</h2>
+  <div class="rowline"><label for="shape-layer" style="flex:none">Layer</label>
+    <select id="shape-layer"><option value="">— none —</option></select>
+  </div>
+  <div class="checks">
+    <label><input type="checkbox" id="shape-loops" checked> Loops</label>
+    <label><input type="checkbox" id="shape-void" checked> Void</label>
+    <label><input type="checkbox" id="shape-basins"> Basins</label>
+  </div>
+  <div class="rowline"><label for="shape-pick" style="flex:none">Stop</label>
+    <select id="shape-pick"><option value="">—</option></select>
+    <button id="shape-fly" type="button" title="Fly to the selected loop or void">Fly there</button>
+  </div>
+  <div class="rowline"><label for="shape-probe" style="flex:none">Probe</label>
+    <button id="shape-probe" type="button" title="Steer the nearest branch into the picked stop (or alt+click target)" disabled>Probe it</button>
+    <button id="shape-suggest" type="button" title="Plant the probe in the sparsest surveyed gap" disabled>Suggest</button>
+  </div>
+  <div class="rowline"><span id="probe-where" style="color:var(--dim);font-size:11.5px">alt+click map to place</span>
+  </div>
+  <div id="strike-feed"><div class="empty">no strikes yet</div></div>
+  <div id="shape-note" class="empty">Pick a layer to drape its topology over the space.</div>
+  <h2>COMPARE</h2>
+  <div class="rowline"><button id="btn-morph" type="button" title="Tween the 2nd layer from the 1st's shape">Morph A→B</button>
+    <span id="morph-read" style="color:var(--dim);font-size:11.5px"></span>
+  </div>
+  <div class="rowline"><button id="btn-measure" type="button" title="Tap two findings for gap + novelty delta">Measure</button>
+    <span id="measure-read" style="color:var(--dim);font-size:11.5px"></span>
+  </div>
+  <table id="compare-table" aria-label="Per-journal stats">
+    <thead><tr><th>layer</th><th>pts</th><th>gold</th><th>nov</th><th>coh</th></tr></thead>
+    <tbody id="compare-body"><tr><td colspan="5" style="color:var(--dim)">no layers yet</td></tr></tbody>
+  </table>
+  <div id="pairwise"></div>
+</aside>
+
+<aside class="panel" id="detail" aria-label="Finding detail" hidden>
+  <button class="close" id="detail-close" type="button" aria-label="Close">✕</button>
+  <h2>FINDING</h2>
+  <div class="kv"><span class="k">journal</span><b id="d-journal">—</b></div>
+  <div class="kv"><span class="k">branch / step</span><b id="d-bs">—</b></div>
+  <div class="kv"><span class="k">novelty</span><b id="d-nov">—</b></div>
+  <div class="kv"><span class="k">coherence</span><b id="d-coh">—</b></div>
+  <div class="kv"><span class="k">gold</span><b id="d-gold">—</b></div>
+  <div class="txt" id="d-text"></div>
+  <button class="flyto" id="d-flyto" type="button">Fly camera here</button>
+</aside>
+
+<footer id="deck" aria-label="Flight deck">
+  <div class="grp">
+    <button id="btn-orbit" type="button" class="on" title="Orbit camera (drag / wheel / right-drag)">Orbit</button>
+    <button id="btn-fly" type="button" title="Fly camera (WASD + drag look)">Fly</button>
+    <button id="btn-reset" type="button" title="Reset camera">Reset</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <span class="lbl">Tour</span>
+    <button id="btn-tour-gold" type="button" class="tour" title="Cinematic flight through every gold strike">Gold run</button>
+    <button id="btn-tour-front" type="button" class="tour" title="Visit each branch frontier">Frontiers</button>
+    <button id="btn-tour-doc" type="button" class="tour" title="Auto-directed documentary of the dig">Documentary</button>
+    <button id="btn-tour-stop" type="button" title="Stop tour (Esc)" disabled>Stop</button>
+    <span id="tour-read"></span>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <span class="lbl">Time</span>
+    <button id="btn-play" type="button" title="Replay run history">▶</button>
+    <input id="scrub" type="range" min="0" max="100" value="100" aria-label="Step scrubber">
+    <span id="step-read">step ∞</span>
+    <select id="speed" aria-label="Replay speed">
+      <option value="1">1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+    <button id="btn-timelapse" type="button" title="Replay history with a slow orbit">Lapse</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <span class="lbl">Run</span>
+    <button id="btn-run-start" type="button" title="Start run (server config)">Start</button>
+    <button id="btn-run-pause" type="button" title="Pause run">II</button>
+    <button id="btn-run-stop" type="button" title="Stop run">■</button>
+    <span id="run-dot">○ idle</span>
+  </div>
+  <div class="sep"></div>
+  <div class="grp">
+    <span class="lbl">Views</span>
+    <select id="view-pick" aria-label="Saved views"><option value="">—</option></select>
+    <button id="btn-view-save" type="button" title="Save current camera">+</button>
+    <button id="btn-view-share" type="button" title="Copy share link for current camera">Share</button>
+  </div>
+</footer>
+
+<div id="help" hidden>
+  <h2>Controls</h2>
+  <table>
+    <tr><td>drag / wheel</td><td>orbit &amp; zoom (orbit mode)</td></tr>
+    <tr><td>right-drag</td><td>pan (orbit mode)</td></tr>
+    <tr><td>F</td><td>toggle fly mode</td></tr>
+    <tr><td>W A S D · Q E</td><td>fly move · down / up</td></tr>
+    <tr><td>Shift</td><td>fly boost ×4</td></tr>
+    <tr><td>click point</td><td>finding detail</td></tr>
+    <tr><td>double-click</td><td>fly camera to point</td></tr>
+    <tr><td>Documentary</td><td>auto-directed narrated flight</td></tr>
+    <tr><td>Terrain / Flow</td><td>density mountains / exploration currents</td></tr>
+    <tr><td>alt+click map</td><td>place probe target (or Suggest), then Probe it</td></tr>
+    <tr><td>long-press map</td><td>place probe target on touch</td></tr>
+    <tr><td>drag beacon</td><td>retarget probe (watch follows)</td></tr>
+    <tr><td>H</td><td>presentation mode (hide chrome)</td></tr>
+    <tr><td>Run · Views · Lapse</td><td>start/pause/stop · save/share cameras · orbit replay</td></tr>
+    <tr><td>Morph · Measure</td><td>tween runs into each other · tap two findings</td></tr>
+    <tr><td>space</td><td>play / pause replay</td></tr>
+    <tr><td>Esc</td><td>stop tour · close card</td></tr>
+  </table>
+  <div style="margin-top:8px"><button id="btn-help-close" type="button">Close</button></div>
+</div>
+
+<div id="doc-cap" aria-live="polite"><div class="act" id="doc-act"></div><h3 id="doc-title"></h3><p id="doc-body"></p></div>
+
+<div id="err" hidden><strong>Immersive view failed to start.</strong><pre id="err-text"></pre></div>
+
+<script type="module" src="./fly.js"></script>
+</body>
+</html>
