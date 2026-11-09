@@ -22,9 +22,13 @@ function $(id) { return document.getElementById(id); }
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
 function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
 function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-    return c === '&' ? '&amp;' : (c === '<' ? '&lt;' : (c === '>' ? '&gt;' : '&quot;'));
-  });
+  /* split/join, not /.../g: a quote inside a regex literal blinds the
+     static string scanner in tests/test_web.mojo */
+  return String(s == null ? '' : s)
+    .split('&').join('&amp;')
+    .split('<').join('&lt;')
+    .split('>').join('&gt;')
+    .split('"').join('&quot;');
 }
 function mulberry32(seed) {
   var a = seed >>> 0;
@@ -233,6 +237,7 @@ var showTrails = true, showGold = true;
 var soloId = null;        /* layer id soloed, or null */
 var stepFrac = 1;         /* timeline: fraction of max step visible */
 var playing = false, playSpeed = 1;
+var playCut = -1, playStage = -1;   /* last applied replay tick */
 var selected = null;      /* {layer, rec} */
 var liveOn = false, liveTimer = 0;
 var serverUp = false;
@@ -314,32 +319,11 @@ function demoLayers() {
   ];
 }
 
-/* Gaussian KDE over a layer for the density metric (mirrors app.js). */
+/* Gaussian KDE over a layer for the density metric (shared kernel). */
 function ensureDensity(layer) {
-  if (layer.densKey === layer.entries.length) return;
-  var n = 48, bw = 5, grid = new Float64Array(n * n);
-  var cell = 100 / (n - 1), rad = Math.ceil((bw * 3) / cell);
-  var i, gx, gy, pts = layer.entries;
-  for (i = 0; i < pts.length; i++) {
-    var px = (pts[i].x / 100) * (n - 1), py = (1 - pts[i].y / 100) * (n - 1);
-    var x0 = Math.max(0, Math.floor(px - rad)), x1 = Math.min(n - 1, Math.ceil(px + rad));
-    var y0 = Math.max(0, Math.floor(py - rad)), y1 = Math.min(n - 1, Math.ceil(py + rad));
-    for (gy = y0; gy <= y1; gy++) for (gx = x0; gx <= x1; gx++) {
-      var dx = (gx - px) * cell, dy = (gy - py) * cell;
-      grid[gy * n + gx] += Math.exp(-(dx * dx + dy * dy) / (2 * bw * bw));
-    }
-  }
-  var mx = 0;
-  for (i = 0; i < grid.length; i++) if (grid[i] > mx) mx = grid[i];
-  for (i = 0; i < pts.length; i++) {
-    var qx = (pts[i].x / 100) * (n - 1), qy = (1 - pts[i].y / 100) * (n - 1);
-    var ix = clamp(Math.floor(qx), 0, n - 2), iy = clamp(Math.floor(qy), 0, n - 2);
-    var fx = clamp(qx - ix, 0, 1), fy = clamp(qy - iy, 0, 1);
-    var v = grid[iy * n + ix] * (1 - fx) * (1 - fy) + grid[iy * n + ix + 1] * fx * (1 - fy) +
-      grid[(iy + 1) * n + ix] * (1 - fx) * fy + grid[(iy + 1) * n + ix + 1] * fx * fy;
-    pts[i].dens = mx > 0 ? v / mx : 0;
-  }
-  layer.densKey = layer.entries.length;
+  var key = MM_KDE.keyOf(layer.entries);
+  if (layer.densKey === key) return;
+  layer.densKey = MM_KDE.paint(layer.entries, 48, 5, true, 'dens');
 }
 
 function elevOf(rec) {
@@ -740,7 +724,7 @@ function rosterFocusKey() {
 function rosterRestoreFocus(key) {
   if (!key) return;
   var sel = key.attr === 'data-live' ? 'input[data-live]' :
-    '[' + key.attr + '="' + key.val.replace(/"/g, '') + '"]';
+    '[' + key.attr + '="' + key.val.split('"').join('') + '"]';
   var again = rosterList.querySelector(sel);
   if (again && again.focus) { try { again.focus({ preventScroll: true }); } catch (e) {} }
 }
@@ -867,6 +851,7 @@ function toggleJournal(filename, on) {
       addLayer(filename, shortConcept(meta || {}), doc.model || (meta && meta.model) || 'sim',
         nextColor(), entries);
       renderRoster();
+      tryFocusPending();
     })
     .catch(function (e) { showErr('load ' + filename + ': ' + (e.message || e)); });
 }
@@ -1020,6 +1005,15 @@ canvas.addEventListener('dblclick', function (ev) {
 $('detail-close').addEventListener('click', clearSelection);
 $('d-flyto').addEventListener('click', function () {
   if (selected) flyTo(selected.rec._w || worldOf(selected.rec));
+});
+$('d-dash').addEventListener('click', function () {
+  if (!selected) return;
+  var u = '/?finding=' + selected.rec.branch + ':' + selected.rec.step;
+  if (/\.json$/i.test(selected.layer.id || '')) {
+    u = '/?journal=' + encodeURIComponent(selected.layer.id) +
+      '&finding=' + selected.rec.branch + ':' + selected.rec.step;
+  }
+  window.open(u, '_blank', 'noopener');
 });
 
 /* ============ camera: orbit / fly / fly-to tween ============ */
@@ -1293,23 +1287,12 @@ function terCacheKey() {
 
 function terComputeStage(stage) {
   var cut = Math.round(maxStepAll * (stage + 1) / TER_STAGES);
-  var n = TER_N + 1, bw = 5, grid = new Float32Array(n * n);
-  var cell = 100 / TER_N, rad = Math.ceil((bw * 3) / cell);
+  var pts = [];
   layers.forEach(function (l) {
     if (!layerVisible(l)) return;
-    for (var i = 0; i < l.entries.length; i++) {
-      var p = l.entries[i];
-      if (p.step > cut) continue;
-      var px = (p.x / 100) * TER_N, py = (p.y / 100) * TER_N;
-      var x0 = Math.max(0, Math.floor(px - rad)), x1 = Math.min(TER_N, Math.ceil(px + rad));
-      var y0 = Math.max(0, Math.floor(py - rad)), y1 = Math.min(TER_N, Math.ceil(py + rad));
-      for (var gy = y0; gy <= y1; gy++) for (var gx = x0; gx <= x1; gx++) {
-        var dx = (gx - px) * cell, dy = (gy - py) * cell;
-        grid[gy * n + gx] += Math.exp(-(dx * dx + dy * dy) / (2 * bw * bw));
-      }
-    }
+    for (var i = 0; i < l.entries.length; i++) pts.push(l.entries[i]);
   });
-  return grid;
+  return new Float32Array(MM_KDE.splat(pts, TER_N + 1, 5, false, cut));
 }
 
 function terGridFor(stage) {
@@ -2374,6 +2357,59 @@ window.addEventListener('pointerup', function () {
 
 /* ---- dashboard handoff: mm_flyto {v, kind, label, members, void} ---- */
 
+/* ---- deep links: ?journal=a&journal=b&finding=branch:step ---- */
+
+var pendingFinding = null;   /* {branch, step, journal, fb} awaiting its layer */
+function parseFindingRef(s) {
+  var m = /^(-?\d+)[:,/](\d+)$/.exec(String(s || ''));
+  return m ? { branch: parseInt(m[1], 10), step: parseInt(m[2], 10) } : null;
+}
+function queryParams() {
+  var q = { journals: [], finding: null };
+  try {
+    var sp = new URLSearchParams(location.search);
+    q.journals = sp.getAll('journal').filter(function (s) { return !!s; }).slice(0, MAX_LAYERS);
+    q.finding = parseFindingRef(sp.get('finding'));
+  } catch (e) {}
+  return q;
+}
+function findEntry(branch, step, journalId) {
+  var fallback = null;
+  for (var i = 0; i < layers.length; i++) {
+    var l = layers[i];
+    for (var j = 0; j < l.entries.length; j++) {
+      var r = l.entries[j];
+      if (r.branch === branch && r.step === step) {
+        if (!journalId || l.id === journalId) return { layer: l, rec: r };
+        if (!fallback) fallback = { layer: l, rec: r };
+      }
+    }
+  }
+  return fallback;
+}
+/* Focus a finding once its layer is loaded. fb carries dashboard map
+   coords so the camera still flies somewhere sensible when the exact
+   entry is absent; a bare ref stays pending across later loads. */
+function tryFocusPending() {
+  if (!pendingFinding || !layers.length) return;
+  var pf = pendingFinding;
+  var hit = findEntry(pf.branch, pf.step, pf.journal || null);
+  if (hit) {
+    pendingFinding = null;
+    if (!hit.layer.on) { hit.layer.on = true; renderRoster(); refreshVisibility(); }
+    showSelection(hit);
+    flyTo(hit.rec._w || worldOf(hit.rec));
+    return;
+  }
+  if (pf.fb) {
+    pendingFinding = null;
+    flyTo(worldOf({ x: pf.fb.x, y: pf.fb.y, nov: pf.fb.nov, coh: 5, z: 50, dens: 0 }));
+    viewFlash('finding not in loaded layers — showing its map position');
+    return;
+  }
+  if (!pf._warned) { pf._warned = true; viewFlash('finding b' + pf.branch + ' s' + pf.step + ' not in loaded layers yet'); }
+}
+
 var handoffActive = false;
 function autoShapeFirst() {
   /* drape the first layer's topology unasked: the rings in 3D are the
@@ -2392,6 +2428,17 @@ function consumeFlyHandoff() {
   try { h = JSON.parse(raw); } catch (e) { return; }
   try { localStorage.removeItem('mm_flyto'); } catch (e) {}
   if (!h || h.v !== 1) return;
+  if (h.kind === 'finding') {
+    if (typeof h.branch !== 'number' || typeof h.step !== 'number') return;
+    handoffActive = true;
+    stopTour();
+    pendingFinding = {
+      branch: h.branch, step: h.step, journal: h.journal || null,
+      fb: (h.x !== undefined) ? { x: num(h.x, 50), y: num(h.y, 50), nov: num(h.novelty, 0.5) } : null
+    };
+    tryFocusPending();
+    return;
+  }
   handoffActive = true;
   stopTour();
   shapeLayerId = '';
@@ -3158,7 +3205,13 @@ function animate() {
     stepFrac += (dt * playSpeed) / 24;   /* full sweep in 24s at 1x */
     if (stepFrac >= 1) { stepFrac = 1; setPlaying(false); stopTimelapse(); }
     scrub.value = Math.round(stepFrac * 100);
-    applyTimeline();
+    /* matrices only move on cutoff/stage ticks, not every frame */
+    var pc = stepCutoff(), ps = Math.round(stepFrac * (TER_STAGES - 1));
+    if (pc !== playCut || ps !== playStage) {
+      playCut = pc;
+      playStage = ps;
+      applyTimeline();
+    }
   }
 
   stepTweens(dt);
@@ -3191,21 +3244,33 @@ function boot() {
   animate();   /* world is live from the first frame: grid, dust, stars */
   consumeViewHash();
   setTimeout(consumeFlyHandoff, 1200);
+  var qp = queryParams();
   fetchJson('/api/journals', 8000).then(function (doc) {
     serverUp = true;
     rosterMeta = (doc.journals || []).filter(function (m) { return m.ok !== false; });
     renderRoster();
-    /* autoload the two newest substantial journals so compare is instant
-       (tiny 1-2 finding journals would open an empty-looking world) */
-    var fresh = rosterMeta.filter(function (m) { return (m.step_count || 0) >= 10; }).slice(0, 2);
-    if (!fresh.length) fresh = rosterMeta.slice(0, 2);
-    if (!fresh.length) { updateBadge(); return; }
+    /* deep links name their journals; otherwise autoload the two newest
+       substantial journals so compare is instant (tiny 1-2 finding
+       journals would open an empty-looking world) */
+    var wanted;
+    if (qp.journals.length) {
+      wanted = qp.journals.map(function (fn) {
+        var meta = null;
+        rosterMeta.forEach(function (m) { if (m.filename === fn) meta = m; });
+        return { filename: fn, meta: meta };
+      });
+    } else {
+      var fresh = rosterMeta.filter(function (m) { return (m.step_count || 0) >= 10; }).slice(0, 2);
+      if (!fresh.length) fresh = rosterMeta.slice(0, 2);
+      wanted = fresh.map(function (m) { return { filename: m.filename, meta: m }; });
+    }
+    if (!wanted.length) { updateBadge(); return; }
     var chain = Promise.resolve();
-    fresh.forEach(function (m) {
+    wanted.forEach(function (w) {
       chain = chain.then(function () {
-        return fetchJson('/api/journal_file?name=' + encodeURIComponent(m.filename), 15000)
+        return fetchJson('/api/journal_file?name=' + encodeURIComponent(w.filename), 15000)
           .then(function (d) {
-            addLayer(m.filename, shortConcept(m), d.model || m.model || 'sim',
+            addLayer(w.filename, shortConcept(w.meta || {}), d.model || (w.meta && w.meta.model) || 'sim',
               nextColor(), (d.entries || []).map(normEntry));
           })
           .catch(function () { /* skip unreadable journal */ });
@@ -3214,6 +3279,14 @@ function boot() {
     chain.then(function () {
       renderRoster();
       autoShapeFirst();
+      if (qp.journals.length && !layers.length) viewFlash('none of the linked journals loaded');
+      if (qp.finding && !pendingFinding) {
+        pendingFinding = {
+          branch: qp.finding.branch, step: qp.finding.step,
+          journal: qp.journals[0] || null, fb: null
+        };
+      }
+      tryFocusPending();
     });
   }).catch(function () {
     bootDemo();

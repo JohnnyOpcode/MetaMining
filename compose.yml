@@ -19,10 +19,18 @@ services:
       --embed-endpoint http://embed:8080/v1
       --embed-model nomic-embed-text-v1.5
     depends_on:
-      - embed
+      embed:
+        condition: service_healthy
     volumes:
       - mm-journals:/app/journals
       - mm-veins:/app/veins
+    healthcheck:
+      # No curl in the app image; python3 ships with it.
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; sys.exit(0 if b'\\\"t\\\":\\\"state\\\"' in urllib.request.urlopen('http://127.0.0.1:8000/api/state', timeout=5).read() else 1)\""]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
 
   embed:
     build:
@@ -33,6 +41,12 @@ services:
     environment:
       EMBED_HOST: 0.0.0.0
       EMBED_PORT: 8080
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health | grep -q '\"status\"'"]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+      start_period: 120s
 
 volumes:
   mm-journals:

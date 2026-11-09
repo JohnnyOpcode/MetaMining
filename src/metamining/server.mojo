@@ -458,6 +458,12 @@ struct Server(Movable):
     var models_fetched_key: String
     var veins_dirty: Bool
     var veins_saved_at: Int
+    var step_first: Dict[String, Int]
+    var step_last: Dict[String, Int]
+    var step_idx_n: Int
+    var pruned_total: Int
+    var qembeds: Dict[String, List[Float64]]
+    var qembeds_order: List[String]
 
     def __init__(out self, cfg: ExpCfg, webdir: String):
         self.cfg = cfg
@@ -526,6 +532,12 @@ struct Server(Movable):
         self.models_fetched_key = String()
         self.veins_dirty = False
         self.veins_saved_at = 0
+        self.step_first = Dict[String, Int]()
+        self.step_last = Dict[String, Int]()
+        self.step_idx_n = -1
+        self.pruned_total = 0
+        self.qembeds = Dict[String, List[Float64]]()
+        self.qembeds_order = List[String]()
         var loaded = List[Vein]()
         var verr = String()
         var nxt = veins_load_file("veins/veins.json", loaded, verr)
@@ -897,13 +909,28 @@ def srv_vein_append(mut srv: Server, f: Finding, vec: List[Float64]):
     srv_veins_maybe_flush(srv)
 
 
-def srv_veins_json(srv: Server) -> String:
-    """Vein library without vec payloads (those stay server-side)."""
+def srv_veins_json(srv: Server, since: Int, limit: Int) -> String:
+    """Vein library without vec payloads (those stay server-side).
+
+    since/limit page the (append-only) vein order; limit <= 0 means all.
+    next is the total row count so clients can page forward.
+    """
+    var total = len(srv.veins)
+    var start = since
+    if start < 0:
+        start = 0
+    if start > total:
+        start = total
+    var end = total
+    if limit > 0 and start + limit < end:
+        end = start + limit
     var out = String('{"veins":[')
-    for i in range(len(srv.veins)):
+    var first = True
+    for i in range(start, end):
         var v = srv.veins[i].copy()
-        if i > 0:
+        if not first:
             out += ","
+        first = False
         out += (
             String('{"id":')
             + String(v.vid)
@@ -929,21 +956,53 @@ def srv_veins_json(srv: Server) -> String:
             + j_escape(v.endpoint)
             + '"}'
         )
-    out += "]}"
+    out += '],"next":' + String(total) + "}"
     return out
 
 
-def srv_related_json(srv: Server, branch: Int, step: Int) -> String:
+def _step_key(branch: Int, step: Int) -> String:
+    return String(branch) + ":" + String(step)
+
+
+def srv_step_index(mut srv: Server):
+    """Rebuild the (branch,step) -> position index when findings changed.
+
+    Mutations are append / reset-to-empty / cap-drop (all change length)
+    plus coord-only in-place writes, so a length check is airtight.
+    first[] preserves /api/step's first-match; last[] preserves
+    /api/related's newest-first scan over merged duplicates.
+    """
+    if srv.step_idx_n == len(srv.findings):
+        return
+    srv.step_first = Dict[String, Int]()
+    srv.step_last = Dict[String, Int]()
+    for k in range(len(srv.findings)):
+        var f = srv.findings[k]
+        var key = _step_key(f.branch, f.step)
+        try:
+            _ = srv.step_first[key]
+        except:
+            srv.step_first[key] = k
+        srv.step_last[key] = k
+    srv.step_idx_n = len(srv.findings)
+
+
+def srv_step_pos(mut srv: Server, branch: Int, step: Int, newest: Bool) -> Int:
+    """Indexed position of a finding, -1 when unknown."""
+    srv_step_index(srv)
+    var key = _step_key(branch, step)
+    try:
+        if newest:
+            return srv.step_last[key]
+        return srv.step_first[key]
+    except:
+        return -1
+
+
+def srv_related_json(mut srv: Server, branch: Int, step: Int) -> String:
     """Top-5 veins by cosine to one finding's vec. Empty when the
     finding is unknown (the route maps that to 404)."""
-    var idx = -1
-    var k = len(srv.findings) - 1
-    while k >= 0:
-        var f = srv.findings[k]
-        if f.branch == branch and f.step == step:
-            idx = k
-            break
-        k -= 1
+    var idx = srv_step_pos(srv, branch, step, True)
     if idx < 0:
         return String()
     var base = srv.vecs[idx].copy()
@@ -1210,6 +1269,10 @@ def srv_topo_merge_json(mut srv: Server) -> String:
         + String(_topo_total(srv))
         + ',"sampled":'
         + sampled
+        + ',"px":'
+        + _j_floats(xs)
+        + ',"py":'
+        + _j_floats(ys)
         + ',"nov":'
         + _j_floats(mt.nov)
         + ',"x":'
@@ -1329,6 +1392,10 @@ def srv_topo_loops_json(mut srv: Server, max_loops: Int) raises -> String:
         + String(_topo_total(srv))
         + ',"sampled":'
         + sampled
+        + ',"px":'
+        + _j_floats(xs)
+        + ',"py":'
+        + _j_floats(ys)
         + ',"b1":'
         + String(lp.b1)
         + ',"loops":'
@@ -1346,6 +1413,199 @@ def srv_topo_loops_json(mut srv: Server, max_loops: Int) raises -> String:
         + ',"void_r":'
         + j_render_num(lp.void_r)
         + "}"
+    )
+
+
+def _topo_file_points(
+    name: String,
+    mut xs: List[Float64],
+    mut ys: List[Float64],
+    mut novs: List[Float64],
+    mut bi: List[Int],
+    mut si: List[Int],
+    mut total: List[Int],
+) -> String:
+    """Sampled map points from a journal file for topo surfaces.
+
+    Mirrors _topo_idx stride sampling (cap 400) over entries with finite
+    x/y; novelty falls back to 0. Returns "" on success, else an error
+    message ("journal not found" means 404, anything else 400).
+    total[0] is set to the valid entry count.
+    """
+    if name == "":
+        return String("name required")
+    if name.find("/") >= 0 or name.find("..") >= 0:
+        return String("bad name")
+    if not name.startswith("journal_") or not name.endswith(".json"):
+        return String("bad name")
+    var st = file_stat("journals/" + name)
+    if st[0] < 0:
+        return String("journal not found")
+    var raw = file_read_all("journals/" + name)
+    var dd: Doc
+    try:
+        dd = parse_json(raw)
+    except:
+        return String("bad journal json")
+    var rr = doc_root(dd)
+    var arr = _journal_entries_node(dd, rr)
+    if arr < 0:
+        return String("no entries in journal data")
+    var ax = List[Float64]()
+    var ay = List[Float64]()
+    var an = List[Float64]()
+    var ab = List[Int]()
+    var asi = List[Int]()
+    for i in range(doc_len(dd, arr)):
+        var e = doc_at(dd, arr, i)
+        if doc_kind(dd, e) != J_OBJ:
+            continue
+        var x = _jcoord(dd, e, "x")
+        var y = _jcoord(dd, e, "y")
+        if not _finite(x) or not _finite(y):
+            continue
+        var nov = _jnum2(dd, e, "novelty", "novelty_score")
+        if not _finite(nov):
+            nov = 0.0
+        ax.append(x)
+        ay.append(y)
+        an.append(nov)
+        ab.append(_doc_int_finite(dd, e, "branch"))
+        var st0 = _doc_int_finite(dd, e, "step")
+        if st0 <= 0:
+            st0 = i + 1
+        asi.append(st0)
+    total.append(len(ax))
+    var n = len(ax)
+    var cap = 400
+    if n <= cap:
+        for i in range(n):
+            xs.append(ax[i])
+            ys.append(ay[i])
+            novs.append(an[i])
+            bi.append(ab[i])
+            si.append(asi[i])
+        return String()
+    var step = Float64(n) / Float64(cap)
+    var pos = 0.0
+    for _ in range(cap):
+        var k = Int(pos)
+        xs.append(ax[k])
+        ys.append(ay[k])
+        novs.append(an[k])
+        bi.append(ab[k])
+        si.append(asi[k])
+        pos += step
+    return String()
+
+
+def srv_topo_file(name: String, view: String, max_loops: Int) raises -> String:
+    """Topo surface over a journal file: view=loops|merge.
+
+    Live-compatible JSON plus px/py sampled coords, so map-less clients
+    (the immersive view) can draw rings, voids, and basins directly.
+    Loop/basin indices address the sampled arrays, in order.
+    """
+    if view != "loops" and view != "merge":
+        return resp_bytes(
+            400, "application/json", '{"error":"view must be loops or merge"}'
+        )
+    var xs = List[Float64]()
+    var ys = List[Float64]()
+    var novs = List[Float64]()
+    var bi = List[Int]()
+    var si = List[Int]()
+    var tot = List[Int]()
+    var err = _topo_file_points(name, xs, ys, novs, bi, si, tot)
+    if err != "":
+        if err == "journal not found":
+            return resp_bytes(404, "application/json", '{"error":"journal not found"}')
+        return resp_bytes(
+            400, "application/json", '{"error":"' + j_escape(err) + '"}'
+        )
+    var total = tot[0]
+    var sampled = "false"
+    if total > len(xs):
+        sampled = "true"
+    if view == "merge":
+        var mt = merge_tree(xs, ys, novs, bi, si, 4)
+        return resp_bytes(
+            200,
+            "application/json",
+            String('{"n":')
+            + String(len(xs))
+            + ',"total":'
+            + String(total)
+            + ',"sampled":'
+            + sampled
+            + ',"px":'
+            + _j_floats(xs)
+            + ',"py":'
+            + _j_floats(ys)
+            + ',"nov":'
+            + _j_floats(mt.nov)
+            + ',"x":'
+            + _j_floats(mt.x)
+            + ',"y":'
+            + _j_floats(mt.y)
+            + ',"tx":'
+            + _j_floats(mt.tx)
+            + ',"size":'
+            + _j_ints(mt.size)
+            + ',"peak":'
+            + _j_ints(mt.peak)
+            + ',"bi":'
+            + _j_ints(mt.bi)
+            + ',"si":'
+            + _j_ints(mt.si)
+            + ',"la":'
+            + _j_ints(mt.la)
+            + ',"lb":'
+            + _j_ints(mt.lb)
+            + ',"basin":'
+            + _j_ints(mt.basin)
+            + "}",
+        )
+    var lp = topo_loops(xs, ys, max_loops)
+    var lj = String("[")
+    for i in range(len(lp.loops)):
+        if i > 0:
+            lj += ","
+        lj += _j_ints(lp.loops[i])
+    lj += "]"
+    var hv = "false"
+    if lp.has_void:
+        hv = "true"
+    return resp_bytes(
+        200,
+        "application/json",
+        String('{"n":')
+        + String(len(xs))
+        + ',"total":'
+        + String(total)
+        + ',"sampled":'
+        + sampled
+        + ',"px":'
+        + _j_floats(xs)
+        + ',"py":'
+        + _j_floats(ys)
+        + ',"b1":'
+        + String(lp.b1)
+        + ',"loops":'
+        + lj
+        + ',"bi":'
+        + _j_ints(bi)
+        + ',"si":'
+        + _j_ints(si)
+        + ',"has_void":'
+        + hv
+        + ',"void_x":'
+        + j_render_num(lp.void_x)
+        + ',"void_y":'
+        + j_render_num(lp.void_y)
+        + ',"void_r":'
+        + j_render_num(lp.void_r)
+        + "}",
     )
 
 
@@ -1653,6 +1913,25 @@ def _search_vault_gold(dd: Doc, rr: Int, text: String) -> Bool:
     return False
 
 
+def _qembed_store(mut srv: Server, key: String, v: List[Float64]):
+    """Cache one query embedding (cap 16, clear-on-full).
+
+    The server loop is single-threaded and each search otherwise pays a
+    blocking embed HTTP call; repeats of a recent query skip it. The key
+    carries the embed model so a model switch never reads stale dims.
+    """
+    try:
+        _ = srv.qembeds[key]
+        return
+    except:
+        pass
+    if len(srv.qembeds_order) >= 16:
+        srv.qembeds = Dict[String, List[Float64]]()
+        srv.qembeds_order = List[String]()
+    srv.qembeds[key] = v.copy()
+    srv.qembeds_order.append(key)
+
+
 def srv_search_json(mut srv: Server, q: String, limit: Int) -> String:
     """Search over live findings, the vein library and the 20 newest
     journal files, ranked by cosine to the query. Two vector spaces:
@@ -1682,32 +1961,42 @@ def srv_search_json(mut srv: Server, q: String, limit: Int) -> String:
     if q != "":
         var qv = List[Float64]()
         if srv.cfg.embed_model != "":
-            var texts = List[String]()
-            texts.append(embed_input(srv.cfg.embed_query_prefix, q))
-            var tmp = List[List[Float64]]()
-            var t0 = mono_ms()
-            var err = meta_embed(
-                MetaCfg(
-                    srv.cfg.endpoint,
-                    srv.cfg.api_key,
-                    srv.cfg.model,
-                    srv.cfg.embed_model,
-                    srv.cfg.embed_endpoint,
-                    srv.cfg.embed_doc_prefix,
-                    srv.cfg.embed_query_prefix,
-                ),
-                texts,
-                tmp,
-            )
-            var t1 = mono_ms()
-            srv.acc_ecalls += 1
-            if t0 >= 0 and t1 >= t0:
-                srv.acc_ems += t1 - t0
-            if err == "" and len(tmp) == 1 and len(tmp[0]) > 0:
-                qv = tmp[0].copy()
+            var qkey = srv.cfg.embed_model + "\n" + q
+            var cached = False
+            try:
+                qv = srv.qembeds[qkey].copy()
                 space = "embed"
-            else:
-                srv_log(srv, "search embed failed, hash fallback: " + err)
+                cached = True
+            except:
+                pass
+            if not cached:
+                var texts = List[String]()
+                texts.append(embed_input(srv.cfg.embed_query_prefix, q))
+                var tmp = List[List[Float64]]()
+                var t0 = mono_ms()
+                var err = meta_embed(
+                    MetaCfg(
+                        srv.cfg.endpoint,
+                        srv.cfg.api_key,
+                        srv.cfg.model,
+                        srv.cfg.embed_model,
+                        srv.cfg.embed_endpoint,
+                        srv.cfg.embed_doc_prefix,
+                        srv.cfg.embed_query_prefix,
+                    ),
+                    texts,
+                    tmp,
+                )
+                var t1 = mono_ms()
+                srv.acc_ecalls += 1
+                if t0 >= 0 and t1 >= t0:
+                    srv.acc_ems += t1 - t0
+                if err == "" and len(tmp) == 1 and len(tmp[0]) > 0:
+                    qv = tmp[0].copy()
+                    space = "embed"
+                    _qembed_store(srv, qkey, qv)
+                else:
+                    srv_log(srv, "search embed failed, hash fallback: " + err)
         if len(qv) == 0:
             sim_embed(q, qv)
         var semantic = space == "embed"
@@ -3667,6 +3956,7 @@ def srv_save_journal(mut srv: Server) -> String:
         return String()
     var pruned = journal_prune()
     if pruned > 0:
+        srv.pruned_total += pruned
         srv_log(srv, "journals pruned: " + String(pruned))
     return name
 
@@ -3759,9 +4049,9 @@ def srv_journals_json(mut srv: Server) -> String:
 
     Each request re-scans names+mtimes+sizes (cheap, no JSON re-parse)
     and returns the cached bytes when the fingerprint matches. The
-    cache is invalidated explicitly on journal save/load; there is no
-    journal-drop endpoint (journals/ is append-only from the server),
-    and any external add/remove/edit flips the fingerprint anyway.
+    cache is invalidated explicitly on journal save/load/drop, and any
+    external add/remove/edit flips the fingerprint anyway.
+    pruned_total counts autosave-pruned files (manual drops excluded).
     """
     var fl = List[String]()
     var mt = List[Int]()
@@ -3838,7 +4128,7 @@ def srv_journals_json(mut srv: Server) -> String:
             + j_escape(serr[i])
             + '"}'
         )
-    out += "]}"
+    out += '],"pruned_total":' + String(srv.pruned_total) + "}"
     srv.journals_cache_json = out
     srv.journals_cache_fp = fp
     srv.journals_cache_valid = True
@@ -3952,6 +4242,7 @@ def _apply_journal_data(
     var loaded = 0
     var lgold = 0
     var clamped = 0
+    var coords_complete = True
     for i in range(doc_len(dd, arr)):
         var e = doc_at(dd, arr, i)
         var ek = doc_kind(dd, e)
@@ -4009,14 +4300,17 @@ def _apply_journal_data(
             if not _finite(x):
                 x = 50.0
                 clamped += 1
+                coords_complete = False
             y = _jcoord(dd, e, "y")
             if not _finite(y):
                 y = 50.0
                 clamped += 1
+                coords_complete = False
             z = _jcoord(dd, e, "z")
             if not _finite(z):
                 z = 50.0
                 clamped += 1
+                coords_complete = False
             gold = _jbool2(dd, e, "gold", "is_gold")
             text = _jstr2(dd, e, "text", "response")
             b0 = _doc_int_finite(dd, e, "b0")
@@ -4093,7 +4387,15 @@ def _apply_journal_data(
     else:
         srv.gold_count = lgold
     srv.gold_seen = srv.gold_count
-    srv.pca_dirty = True
+    # Replace-loads with complete file coords keep the archived map instead
+    # of refitting PCA: a re-fit on the same vecs can land on a rotated basis
+    # that rescales into a different complex, so archive browsing (and every
+    # shape view over it) reproduces the saved run exactly. Merges and
+    # coord-less loads still refit; newly landed vecs re-dirty as usual.
+    if mode == "merge" or not coords_complete or loaded == 0:
+        srv.pca_dirty = True
+    else:
+        srv.pca_dirty = False
     srv.pca_pending = 0
     srv.pca_last_ms = 0
     srv.saved_run = 0
@@ -4185,6 +4487,33 @@ def srv_load_journal(mut srv: Server, body: String) -> String:
     )
 
 
+def _journal_basename_ok(name: String) -> Bool:
+    """Basename gate shared by journal fetch and drop."""
+    if name == "":
+        return False
+    if name.find("/") >= 0 or name.find("..") >= 0:
+        return False
+    return name.startswith("journal_") and name.endswith(".json")
+
+
+def srv_journal_drop(mut srv: Server, name: String) -> String:
+    """Delete one journal file by basename. Invalidates the listing
+    cache; manual drops do not count toward pruned_total (autosave
+    pruning only)."""
+    if name == "":
+        return resp_bytes(400, "application/json", '{"error":"name required"}')
+    if not _journal_basename_ok(name):
+        return resp_bytes(400, "application/json", '{"error":"bad name"}')
+    var st = file_stat("journals/" + name)
+    if st[0] < 0:
+        return resp_bytes(404, "application/json", '{"error":"journal not found"}')
+    if file_remove("journals/" + name) != 0:
+        return resp_bytes(500, "application/json", '{"error":"delete failed"}')
+    srv.journals_cache_valid = False
+    srv_log(srv, "journal dropped: " + name)
+    return resp_json('{"status":"ok","name":"' + j_escape(name) + '"}')
+
+
 def srv_journal_file(name: String) -> String:
     """Read-only journal fetch by basename. Only journal_*.json names;
     rejects path traversal."""
@@ -4246,13 +4575,57 @@ def auth_ok(token: String, path: String, qtoken: String, htoken: String) -> Bool
         or path == "/index.html"
         or path == "/app.css"
         or path == "/app.js"
+        or path == "/kde.js"
+        or path == "/fly.html"
+        or path == "/fly.js"
         or path == "/htmx.min.js"
         or path == "/idiomorph-ext.min.js"
+        or path.startswith("/vendor/")
     ):
         return True
     if qtoken != "" and qtoken == token:
         return True
     return htoken != "" and htoken == token
+
+
+def _clamp_int(v: Int, lo: Int, hi: Int) -> Int:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+def _clamp_float(v: Float64, lo: Float64, hi: Float64) -> Float64:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+def _qint(query: Dict[String, String], key: String, dflt: Int, lo: Int, hi: Int) -> Int:
+    """Query int with default + clamp, so echoed params are truthful."""
+    var s = hget(query, key)
+    if s == "":
+        return _clamp_int(dflt, lo, hi)
+    try:
+        return _clamp_int(Int(s), lo, hi)
+    except:
+        return _clamp_int(dflt, lo, hi)
+
+
+def _qfloat(
+    query: Dict[String, String], key: String, dflt: Float64, lo: Float64, hi: Float64
+) -> Float64:
+    """Query float with default + clamp, so echoed params are truthful."""
+    var s = hget(query, key)
+    if s == "":
+        return _clamp_float(dflt, lo, hi)
+    try:
+        return _clamp_float(Float64(s), lo, hi)
+    except:
+        return _clamp_float(dflt, lo, hi)
 
 
 def _mcp_http_body(resp: String) -> String:
@@ -4666,7 +5039,13 @@ def srv_route(
     if method == "GET" and path == "/api/journal_file":
         return srv_journal_file(hget(query, "name"))
     if method == "GET" and path == "/api/veins":
-        return resp_json(srv_veins_json(srv))
+        return resp_json(
+            srv_veins_json(
+                srv,
+                _qint(query, "since", 0, 0, 1000000),
+                _qint(query, "limit", 0, 0, 5000),
+            )
+        )
     if method == "GET" and path == "/api/related":
         var bs = hget(query, "branch")
         var ss = hget(query, "step")
@@ -4718,30 +5097,19 @@ def srv_route(
             )
         return resp_json(srv_topo_conf_json(srv, cmetric))
     if method == "GET" and path == "/api/topo_loops":
-        var ml = 6
-        var ms = hget(query, "max")
-        if ms != "":
-            try:
-                ml = Int(ms)
-            except:
-                ml = 6
-        return resp_json(srv_topo_loops_json(srv, ml))
+        return resp_json(srv_topo_loops_json(srv, _qint(query, "max", 6, 1, 12)))
+    if method == "GET" and path == "/api/topo_file":
+        return srv_topo_file(
+            hget(query, "name"), hget(query, "view"), _qint(query, "max", 6, 1, 12)
+        )
     if method == "GET" and path == "/api/topo_mapper":
-        var bins = 8
-        var bs = hget(query, "bins")
-        if bs != "":
-            try:
-                bins = Int(bs)
-            except:
-                bins = 8
-        var ov = 0.4
-        var os = hget(query, "overlap")
-        if os != "":
-            try:
-                ov = Float64(os)
-            except:
-                ov = 0.4
-        return resp_json(srv_topo_mapper_json(srv, bins, ov))
+        return resp_json(
+            srv_topo_mapper_json(
+                srv,
+                _qint(query, "bins", 8, 1, 24),
+                _qfloat(query, "overlap", 0.4, 0.0, 0.9),
+            )
+        )
     if method == "GET" and path == "/api/search":
         var lim = 20
         var ls = hget(query, "limit")
@@ -4768,25 +5136,30 @@ def srv_route(
             return resp_bytes(
                 400, "application/json", '{"error":"branch and step must be integers"}'
             )
-        for k in range(len(srv.findings)):
-            var f = srv.findings[k]
-            if f.branch == bb and f.step == stp:
-                return resp_json(finding_item_json(f))
+        var pos = srv_step_pos(srv, bb, stp, False)
+        if pos >= 0:
+            var f = srv.findings[pos]
+            return resp_json(finding_item_json(f))
         return resp_bytes(404, "application/json", '{"error":"not found"}')
     if method == "GET" and path == "/api/models":
         return resp_json(srv_models_json(srv))
     if method == "GET" and path == "/api/log":
+        var total = len(srv.logs)
+        var lstart = _qint(query, "since", total - 100, 0, 1000000)
+        if lstart > total:
+            lstart = total
+        var llim = _qint(query, "limit", 100, 1, 1000)
+        var lend = total
+        if lstart + llim < lend:
+            lend = lstart + llim
         var out = String('{"t":"log","lines":[')
-        var start = len(srv.logs) - 100
-        if start < 0:
-            start = 0
         var first = True
-        for i in range(start, len(srv.logs)):
+        for i in range(lstart, lend):
             if not first:
                 out += ","
             first = False
             out += '"' + j_escape(srv.logs[i]) + '"'
-        out += "]}"
+        out += '],"next":' + String(total) + "}"
         return resp_json(out)
     if method == "GET" and path == "/frag/threads":
         return resp_bytes(200, "text/html; charset=utf-8", srv_frag_threads(srv))
@@ -4798,10 +5171,16 @@ def srv_route(
         return srv_control(srv, body)
     if method == "POST" and path == "/api/load_journal":
         return srv_load_journal(srv, body)
+    if method == "DELETE" and path == "/api/journal":
+        return srv_journal_drop(srv, hget(query, "name"))
     if method == "GET":
         var name = path
         if name == "/":
             name = "/index.html"
+        if name.startswith("/api/") or name.startswith("/frag/"):
+            return resp_bytes(
+                404, "application/json", '{"error":"unknown endpoint"}'
+            )
         var wf = read_web_file(srv.webdir, name)
         if wf.found:
             return resp_bytes(200, wf.ctype, wf.body)
@@ -5564,6 +5943,13 @@ def srv_control(mut srv: Server, body: String) raises -> String:
                     400, "application/json", '{"error":"bad auto (want 0|1)"}'
                 )
             auto = v
+        var qmodel = doc_ostr(d, r, "model")
+        if qmodel != "" and len(srv.models) > 0 and not model_known(srv.models, qmodel):
+            return resp_bytes(
+                400,
+                "application/json",
+                '{"error":"unknown model \'' + j_escape(qmodel) + " - endpoint lists: " + j_escape(_models_preview(srv.models)) + '"}',
+            )
         if len(srv.queue) >= QUEUE_CAP:
             return resp_bytes(
                 400, "application/json", '{"error":"queue full (cap 100)"}'
@@ -5574,7 +5960,7 @@ def srv_control(mut srv: Server, body: String) raises -> String:
             QueueItem(
                 qid,
                 concept,
-                doc_ostr(d, r, "model"),
+                qmodel,
                 branches,
                 steps,
                 "queued",
@@ -5620,6 +6006,67 @@ def srv_control(mut srv: Server, body: String) raises -> String:
             cmsg = String("Cleared ") + String(cleared) + String(" runs")
         return ctrl_ok(
             srv, cmsg, 0, String(',"cleared":') + String(cleared), True
+        )
+    if action == "queue_remove":
+        var qid = -1
+        if doc_find(d, r, "id") >= 0:
+            qid = Int(doc_onum(d, r, "id"))
+        var at = -1
+        for i in range(len(srv.queue)):
+            var q = srv.queue[i].copy()
+            if q.qid == qid:
+                at = i
+                break
+        if at < 0:
+            return resp_bytes(
+                400, "application/json", '{"error":"unknown queue id"}'
+            )
+        var victim = srv.queue[at].copy()
+        if victim.status == "running":
+            return resp_bytes(
+                400, "application/json", '{"error":"run is active"}'
+            )
+        var qkeep = List[QueueItem]()
+        for i in range(len(srv.queue)):
+            if i != at:
+                qkeep.append(srv.queue[i].copy())
+        srv.queue = qkeep.copy()
+        srv_log(srv, "queue removed #" + String(qid))
+        return ctrl_ok(
+            srv,
+            String("Removed run #") + String(qid),
+            0,
+            String(',"removed":') + String(qid),
+            True,
+        )
+    if action == "vein_remove":
+        var vid = -1
+        if doc_find(d, r, "id") >= 0:
+            vid = Int(doc_onum(d, r, "id"))
+        var vat = -1
+        for i in range(len(srv.veins)):
+            var vv = srv.veins[i].copy()
+            if vv.vid == vid:
+                vat = i
+                break
+        if vat < 0:
+            return resp_bytes(
+                400, "application/json", '{"error":"unknown vein id"}'
+            )
+        var vkeep = List[Vein]()
+        for i in range(len(srv.veins)):
+            if i != vat:
+                vkeep.append(srv.veins[i].copy())
+        srv.veins = vkeep.copy()
+        srv.veins_dirty = True
+        srv_veins_maybe_flush(srv)
+        srv_log(srv, "vein removed #" + String(vid))
+        return ctrl_ok(
+            srv,
+            String("Removed vein #") + String(vid),
+            0,
+            String(',"removed":') + String(vid),
+            True,
         )
     if action == "save":
         if len(srv.findings) == 0:

@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $SourcePath -PathType Container)) {
 
 New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null
 
-& robocopy $SourcePath $DestinationPath /E /COPY:DAT /DCOPY:DAT /R:2 /W:2 /XJ
+& robocopy $SourcePath $DestinationPath /E /COPY:DAT /DCOPY:DAT /R:2 /W:2 /XJ /XD .venv tools models .mojo_cache __pycache__ journals veins
 $robocopyExitCode = $LASTEXITCODE
 
 if ($robocopyExitCode -ge 8) {

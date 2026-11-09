@@ -110,6 +110,7 @@
   var teleB1 = [];
   var teleB2 = [];
   var currentRun = -1;
+  var currentJournalFile = "";   /* archive filename backing replace view; "" = live */
   var goldThreshold = 0.9;
   var branchesSeen = {};
   var viewMode = "2d";
@@ -179,8 +180,10 @@
   function fitCanvas(cv) {
     var r = cv.getBoundingClientRect();
     var dpr = window.devicePixelRatio || 1;
-    cv.width = Math.max(1, Math.round(r.width * dpr));
-    cv.height = Math.max(1, Math.round(r.height * dpr));
+    var w = Math.max(1, Math.round(r.width * dpr));
+    var h = Math.max(1, Math.round(r.height * dpr));
+    /* resetting width reallocates + clears: only on real change */
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     return dpr;
   }
 
@@ -255,33 +258,10 @@
   var dens3Key = "";
   function ensureDens3(pts) {
     if (!pts || pts.length === 0) return;
-    var key = pts.length + ":" + fkey(pts[0]) + "/" + fkey(pts[pts.length - 1]);
+    var key = MM_KDE.keyOf(pts);
     if (key === dens3Key) return;
     dens3Key = key;
-    var n = SHAPE_DN, bw = SHAPE_BW, grid = new Float64Array(n * n);
-    var cell = 100 / (n - 1), rad = Math.ceil((bw * 3) / cell);
-    var i, gx, gy;
-    for (i = 0; i < pts.length; i++) {
-      if (typeof pts[i].x !== "number" || typeof pts[i].y !== "number") continue;
-      var px = (pts[i].x / 100) * (n - 1), py = (1 - pts[i].y / 100) * (n - 1);
-      var x0 = Math.max(0, Math.floor(px - rad)), x1 = Math.min(n - 1, Math.ceil(px + rad));
-      var y0 = Math.max(0, Math.floor(py - rad)), y1 = Math.min(n - 1, Math.ceil(py + rad));
-      for (gy = y0; gy <= y1; gy++) for (gx = x0; gx <= x1; gx++) {
-        var dx = (gx - px) * cell, dy = (gy - py) * cell;
-        grid[gy * n + gx] += Math.exp(-(dx * dx + dy * dy) / (2 * bw * bw));
-      }
-    }
-    var mx = 0;
-    for (i = 0; i < grid.length; i++) if (grid[i] > mx) mx = grid[i];
-    if (mx > 0) for (i = 0; i < grid.length; i++) grid[i] /= mx;
-    for (i = 0; i < pts.length; i++) {
-      if (typeof pts[i].x !== "number" || typeof pts[i].y !== "number") continue;
-      var qx = (pts[i].x / 100) * (n - 1), qy = (1 - pts[i].y / 100) * (n - 1);
-      var ix = Math.max(0, Math.min(n - 2, Math.floor(qx))), iy = Math.max(0, Math.min(n - 2, Math.floor(qy)));
-      var fx = Math.max(0, Math.min(1, qx - ix)), fy = Math.max(0, Math.min(1, qy - iy));
-      pts[i]._dens = grid[iy * n + ix] * (1 - fx) * (1 - fy) + grid[iy * n + ix + 1] * fx * (1 - fy) +
-        grid[(iy + 1) * n + ix] * (1 - fx) * fy + grid[(iy + 1) * n + ix + 1] * fx * fy;
-    }
+    MM_KDE.paint(pts, SHAPE_DN, SHAPE_BW, true, "_dens");
   }
 
   function pal3(metric, t, shade, alpha) {
@@ -410,16 +390,28 @@
     setText("hud-points", "Points: " + count);
   }
 
+  var heatSprites = {};
+  function heatSprite(c, dpr) {
+    var key = c + "@" + dpr;
+    if (heatSprites[key]) return heatSprites[key];
+    var r = 16 * dpr, s = Math.max(2, Math.ceil(r * 2));
+    var cv = document.createElement("canvas");
+    cv.width = cv.height = s;
+    var g = cv.getContext("2d");
+    var grad = g.createRadialGradient(r, r, 0, r, r, r);
+    grad.addColorStop(0, "rgba(" + c + ",0.10)");
+    grad.addColorStop(1, "rgba(" + c + ",0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, s, s);
+    heatSprites[key] = { cv: cv, r: r };
+    return heatSprites[key];
+  }
   function drawHeat(ctx, X, Y, pts, dpr) {
     var step = Math.max(1, Math.floor(pts.length / 400));
     for (var i = 0; i < pts.length; i += step) {
-      var p = pts[i], x = X(p.x), y = Y(p.y), r = 16 * dpr;
-      var c = p.gold ? "217,161,59" : "76,194,168";
-      var g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, "rgba(" + c + ",0.10)");
-      g.addColorStop(1, "rgba(" + c + ",0)");
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      var p = pts[i];
+      var sp = heatSprite(p.gold ? "217,161,59" : "76,194,168", dpr);
+      ctx.drawImage(sp.cv, X(p.x) - sp.r, Y(p.y) - sp.r);
     }
   }
 
@@ -1271,14 +1263,13 @@
 
   function nearestPoint(mx, my) {
     var pts = visiblePoints();
-    var best = null, bestD = 14;
+    var best = null, bestD2 = 196;   /* 14px radius, squared: no sqrt, no cap */
     for (var i = pts.length - 1; i >= 0; i--) {
       var p = pts[i];
       if (p._px == null) continue;
       var dx = p._px - mx, dy = p._py - my;
-      var d = Math.sqrt(dx * dx + dy * dy);
-      if (d < bestD) { bestD = d; best = p; }
-      if (i < pts.length - 400) break;
+      var d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = p; }
     }
     return best;
   }
@@ -1979,19 +1970,16 @@
   }
 
   function paretoSet() {
-    var pool = points.length > 400 ? points.slice(points.length - 400) : points;
-    var out = [];
+    /* skyline sweep over ALL points: sort novelty desc, keep coherence
+       record-breakers. O(n log n) replaces the capped O(n^2) domination. */
+    var pool = points.slice().sort(function (a, b) {
+      return (num(b.novelty, 0) - num(a.novelty, 0)) || (num(b.coherence, 0) - num(a.coherence, 0));
+    });
+    var out = [], maxCoh = -Infinity;
     for (var i = 0; i < pool.length; i++) {
-      var p = pool[i], dom = false;
-      for (var j = 0; j < pool.length; j++) {
-        if (i === j) continue;
-        var q = pool[j];
-        if (num(q.novelty, 0) >= num(p.novelty, 0) && num(q.coherence, 0) >= num(p.coherence, 0) &&
-            (num(q.novelty, 0) > num(p.novelty, 0) || num(q.coherence, 0) > num(p.coherence, 0))) { dom = true; break; }
-      }
-      if (!dom) out.push(p);
+      var p = pool[i], c = num(p.coherence, 0);
+      if (c > maxCoh) { maxCoh = c; out.push(p); }
     }
-    out.sort(function (a, b) { return num(b.novelty, 0) - num(a.novelty, 0); });
     return out.slice(0, 12);
   }
 
@@ -2090,6 +2078,8 @@
     var soc = document.getElementById("modal-copy-social");
     if (raw) raw.onclick = function () { copyFindingRaw(p.branch, p.step); };
     if (soc) soc.onclick = function () { copyFindingSocial(p.branch, p.step); };
+    var fly = document.getElementById("modal-fly");
+    if (fly) fly.onclick = function () { findingFlyHandoff(p); };
     modalOpen("node-modal", "node-close");
   }
 
@@ -2222,12 +2212,41 @@
     bMerge.className = "mini-copy";
     bMerge.textContent = "Merge";
     bMerge.setAttribute("data-tip", "Merge this session into the live view");
+    var b3d = document.createElement("button");
+    b3d.type = "button";
+    b3d.className = "mini-copy social";
+    b3d.textContent = "3D";
+    b3d.setAttribute("data-tip", "Open this session in immersive 3D");
+    var bDel = document.createElement("button");
+    bDel.type = "button";
+    bDel.className = "mini-copy";
+    bDel.textContent = "Delete";
+    bDel.setAttribute("data-tip", "Permanently delete this journal file");
     (function (fn) {
       bLoad.addEventListener("click", function () { loadJournalServer(fn, "replace"); });
       bMerge.addEventListener("click", function () { loadJournalServer(fn, "merge"); });
+      b3d.addEventListener("click", function () {
+        window.open("/fly.html?journal=" + encodeURIComponent(fn), "_blank", "noopener");
+      });
+      bDel.addEventListener("click", function () {
+        if (!window.confirm("Delete " + fn + " permanently?")) return;
+        fetch("/api/journal?name=" + encodeURIComponent(fn), { method: "DELETE" })
+          .then(function (r) { return r.json(); })
+          .then(function (res) {
+            if (res && res.status === "ok") {
+              toast("Deleted " + fn, true);
+              fetchAvailableJournals();
+            } else {
+              toast("Delete failed: " + ((res && res.error) || "unknown error"), false);
+            }
+          })
+          .catch(function () { toast("Delete failed: archive unreachable", false); });
+      });
     })(j.filename);
     btns.appendChild(bLoad);
     btns.appendChild(bMerge);
+    btns.appendChild(b3d);
+    btns.appendChild(bDel);
     row.appendChild(info);
     row.appendChild(btns);
     return row;
@@ -2268,7 +2287,7 @@
     var am = document.getElementById("archive-modal");
     if (am) am.hidden = true;
     toast("Loaded " + loadedCount + " steps from " + label + " (" + (mode === "merge" ? "merged" : "replaced") + ")", true);
-    if (mode === "replace") resetRun(currentRun, lastState);
+    if (mode === "replace") { currentJournalFile = label || ""; resetRun(currentRun, lastState); }
     backfill();
   }
 
@@ -2767,27 +2786,12 @@
       var p = points[i];
       if (typeof p.x === "number" && typeof p.y === "number") pts.push(p);
     }
-    var n = SHAPE_DN, grid = new Float64Array(n * n), bw = SHAPE_BW;
-    var i, gx, gy;
-    var cell = 100 / (n - 1), rad = Math.ceil((bw * 3) / cell);
+    var n = SHAPE_DN;
+    var grid = MM_KDE.splat(pts, n, SHAPE_BW, true, undefined);
+    var mx = MM_KDE.gridMax(grid);
+    if (mx > 0) for (var i = 0; i < grid.length; i++) grid[i] /= mx;
     for (i = 0; i < pts.length; i++) {
-      var px = (pts[i].x / 100) * (n - 1), py = (1 - pts[i].y / 100) * (n - 1);
-      var x0 = Math.max(0, Math.floor(px - rad)), x1 = Math.min(n - 1, Math.ceil(px + rad));
-      var y0 = Math.max(0, Math.floor(py - rad)), y1 = Math.min(n - 1, Math.ceil(py + rad));
-      for (gy = y0; gy <= y1; gy++) for (gx = x0; gx <= x1; gx++) {
-        var dx = (gx - px) * cell, dy = (gy - py) * cell;
-        grid[gy * n + gx] += Math.exp(-(dx * dx + dy * dy) / (2 * bw * bw));
-      }
-    }
-    var mx = 0;
-    for (i = 0; i < grid.length; i++) if (grid[i] > mx) mx = grid[i];
-    if (mx > 0) for (i = 0; i < grid.length; i++) grid[i] /= mx;
-    for (i = 0; i < pts.length; i++) {
-      var qx = (pts[i].x / 100) * (n - 1), qy = (1 - pts[i].y / 100) * (n - 1);
-      var ix = Math.max(0, Math.min(n - 2, Math.floor(qx))), iy = Math.max(0, Math.min(n - 2, Math.floor(qy)));
-      var fx = Math.max(0, Math.min(1, qx - ix)), fy = Math.max(0, Math.min(1, qy - iy));
-      pts[i]._dens = grid[iy * n + ix] * (1 - fx) * (1 - fy) + grid[iy * n + ix + 1] * fx * (1 - fy) +
-        grid[(iy + 1) * n + ix] * (1 - fx) * fy + grid[(iy + 1) * n + ix + 1] * fx * fy;
+      pts[i]._dens = mx > 0 ? MM_KDE.sample(grid, n, pts[i].x, pts[i].y, true) : 0;
     }
     shapeDensity = { grid: grid, n: n, count: pts.length };
     shapeSetNote("n=" + pts.length);
@@ -2846,10 +2850,103 @@
     var out = [];
     if (!shapeLoops) return out;
     for (var i = 0; i < loop.length; i++) {
-      var fm = findingByKey[shapeLoops.bi[loop[i]] + ":" + shapeLoops.si[loop[i]]];
-      if (fm) out.push(fm);
+      var mi = loop[i];
+      var fm = findingByKey[shapeLoops.bi[mi] + ":" + shapeLoops.si[mi]];
+      if (fm) { out.push(fm); continue; }
+      /* map state may lag the shape lab (fresh load, no backfill yet):
+         fall back to the server's sampled coords for this member */
+      if (shapeLoops.px && mi >= 0 && mi < shapeLoops.px.length) {
+        out.push({
+          x: shapeLoops.px[mi], y: shapeLoops.py[mi], novelty: 0.5,
+          branch: shapeLoops.bi[mi], step: shapeLoops.si[mi]
+        });
+      }
     }
     return out;
+  }
+
+  /* Immersive handoff: stage the picked loop (or void) in localStorage and
+     open the fly view, which renders it and auto-flies the stop. Same
+     origin, so no server round-trip is needed. */
+  function shapeLoopOptions() {
+    var sel = document.getElementById("shape-looppick");
+    if (!sel) return;
+    var cur = sel.value;
+    var html = "";
+    if (shapeLoops && shapeLoops.loops) {
+      for (var i = 0; i < shapeLoops.loops.length; i++) {
+        html += '<option value="' + i + '">Loop ' + (i + 1) +
+          " (" + shapeLoops.loops[i].length + ")</option>";
+      }
+    }
+    sel.innerHTML = html || '<option value="">—</option>';
+    if (cur) { try { sel.value = cur; } catch (_) {} }
+    var fl = document.getElementById("shape-flyloop");
+    if (fl) fl.disabled = !(shapeLoops && shapeLoops.loops && shapeLoops.loops.length);
+    var fv = document.getElementById("shape-flyvoid");
+    if (fv) fv.disabled = !(shapeLoops && shapeLoops.has_void);
+  }
+
+  function shapeFlyHandoff(kind) {
+    if (!shapeLoops) return;
+    var h = { v: 1, kind: kind, label: "shape lab", members: [], void: null };
+    if (kind === "loop") {
+      var sel = document.getElementById("shape-looppick");
+      var li = sel ? parseInt(sel.value || "0", 10) : 0;
+      var mem = shapeLoopMembers((shapeLoops.loops || [])[li] || []);
+      if (mem.length < 3) { toast("Loop has too few plotted members to fly", false); return; }
+      h.members = mem.map(function (f) { return [num(f.x, 50), num(f.y, 50), num(f.novelty, 0.5)]; });
+    } else {
+      if (!shapeLoops.has_void) return;
+      h.void = { x: shapeLoops.void_x, y: shapeLoops.void_y, r: shapeLoops.void_r };
+    }
+    try {
+      localStorage.setItem("mm_flyto", JSON.stringify(h));
+    } catch (e) {
+      toast("Could not stage the flythrough (storage blocked)", false);
+      return;
+    }
+    window.open("/fly.html", "_blank", "noopener");
+  }
+
+  /* Per-finding handoff: stage branch/step (+ map coords as fallback) and
+     deep-link the same context so a fresh fly tab loads the right journal
+     and flies the camera to the finding. */
+  function findingFlyHandoff(p) {
+    var h = { v: 1, kind: "finding", journal: currentJournalFile || null,
+      branch: p.branch, step: p.step,
+      x: num(p.x, 50), y: num(p.y, 50), novelty: num(p.novelty, 0.5) };
+    try {
+      localStorage.setItem("mm_flyto", JSON.stringify(h));
+    } catch (e) {
+      toast("Could not stage the flythrough (storage blocked)", false);
+      return;
+    }
+    var u = "/fly.html?finding=" + p.branch + ":" + p.step;
+    if (currentJournalFile) {
+      u = "/fly.html?journal=" + encodeURIComponent(currentJournalFile) +
+        "&finding=" + p.branch + ":" + p.step;
+    }
+    window.open(u, "_blank", "noopener");
+  }
+
+  /* Inbound deep links: ?journal= loads the archive session, ?finding=
+     opens the finding modal once the cache (or server) can serve it. */
+  function consumeDeepLink() {
+    var q = null;
+    try { q = new URLSearchParams(location.search); } catch (e) { return; }
+    if (!q) return;
+    var jf = q.get("journal"), fd = q.get("finding");
+    var m = fd ? /^(-?\d+)[:,/](\d+)$/.exec(fd) : null;
+    if (jf) loadJournalServer(jf, "replace");
+    if (!m) return;
+    var b = parseInt(m[1], 10), s = parseInt(m[2], 10), tries = 0;
+    var tick = function () {
+      if (lookupFinding(b, s)) { window.openFinding(b, s); return; }
+      if (++tries > 20) { window.openFinding(b, s); return; }
+      setTimeout(tick, 500);
+    };
+    setTimeout(tick, 1200);
   }
 
   function drawShapeLoopOverlay(ctx, X, Y, dpr) {
@@ -3148,6 +3245,7 @@
     shapeCap("b1=" + d.b1 + ", " + d.loops.length + " loop(s) drawn" +
       (d.has_void ? "; void at (" + d.void_x.toFixed(1) + "," + d.void_y.toFixed(1) + ")" : "; no void") +
       (d.b1 === 0 ? " — the map has no repetition rings at median scale." : "."));
+    shapeLoopOptions();
   }
 
   function drawShapeDensity(ctx, W, H, dpr) {
@@ -3577,6 +3675,10 @@
       shapeLoopsOl = e.loopsOl.checked;
       drawScatter();
     });
+    var flyLoop = document.getElementById("shape-flyloop");
+    if (flyLoop) flyLoop.addEventListener("click", function () { shapeFlyHandoff("loop"); });
+    var flyVoid = document.getElementById("shape-flyvoid");
+    if (flyVoid) flyVoid.addEventListener("click", function () { shapeFlyHandoff("void"); });
     if (e.contourOl) e.contourOl.addEventListener("change", function () {
       shapeContourOl = e.contourOl.checked;
       drawScatter();
@@ -3637,6 +3739,7 @@
   connect();
   loadModels();
   backfill();
+  consumeDeepLink();
 })();
 
 /* Stage W-adv: veins, queue, search, per-branch models, fanout/judges/auto, tree, run-diff.
@@ -3698,6 +3801,20 @@
       try { ok(d); } catch (e) {}
     }).catch(function () { try { fb(-1); } catch (e) {} });
   }
+  function postJSON(url, obj, ok, fail) {
+    var fb = (typeof fail === "function") ? fail : function () {};
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(obj)
+    }).then(function (r) {
+      if (!r.ok) { try { fb(r.status); } catch (e) {} return null; }
+      return r.json();
+    }).then(function (d) {
+      if (d === null || d === undefined) return;
+      try { ok(d); } catch (e) {}
+    }).catch(function () { try { fb(-1); } catch (e) {} });
+  }
 
   /* Capability tracking: when every new endpoint 404s the server predates the
      advanced features, so controls that only POST new actions are disabled. */
@@ -3744,6 +3861,23 @@
         sc.className = "vein-mem-scores";
         sc.textContent = "nov " + num(v.novelty, 0).toFixed(3) + " · coh " + num(v.coherence, 0).toFixed(1);
         head.appendChild(id); head.appendChild(sc);
+        if (typeof v.id === "number") {
+          (function (vid) {
+            var rm = document.createElement("button");
+            rm.type = "button";
+            rm.className = "mini-copy";
+            rm.textContent = "✕";
+            rm.setAttribute("data-tip", "Delete this vein from memory");
+            rm.setAttribute("aria-label", "Delete vein " + vid);
+            rm.addEventListener("click", function () {
+              postJSON("/api/control", { action: "vein_remove", id: vid }, function () {
+                toast("Removed vein #" + vid, true);
+                refreshVeins();
+              }, function () { toast("Vein delete failed", false, true); });
+            });
+            head.appendChild(rm);
+          })(v.id);
+        }
         card.appendChild(head);
         var tx = document.createElement("div");
         tx.className = "vein-mem-text";
@@ -3858,6 +3992,23 @@
         st.className = "queue-status " + str(it.status || "queued");
         st.textContent = str(it.status || "queued");
         head.appendChild(id); head.appendChild(st);
+        if (it.status !== "running" && typeof it.id === "number") {
+          (function (qid) {
+            var rm = document.createElement("button");
+            rm.type = "button";
+            rm.className = "mini-copy";
+            rm.textContent = "✕";
+            rm.setAttribute("data-tip", "Remove this run from the queue");
+            rm.setAttribute("aria-label", "Remove run " + qid + " from queue");
+            rm.addEventListener("click", function () {
+              postJSON("/api/control", { action: "queue_remove", id: qid }, function () {
+                toast("Removed run #" + qid, true);
+                refreshQueue();
+              }, function () { toast("Remove failed", false, true); });
+            });
+            head.appendChild(rm);
+          })(it.id);
+        }
         card.appendChild(head);
         var cx = document.createElement("div");
         cx.className = "queue-item-concept";

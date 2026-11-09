@@ -12,6 +12,9 @@ __pycache__/
 .DS_Store
 *~
 *.swp
+*Zone.Identifier
+*.tar.gz
+*.tgz
 
 # Runtime state: never commit. Journals and veins are directory-local,
 # ever-growing run artifacts (also capped/pruned at runtime).

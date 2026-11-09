@@ -295,6 +295,7 @@ nodes):
 
 | Field | Type | Meaning |
 |---|---|---|
+| `px,py` | float[] | sampled map coords (leaves `0..n-1`) |
 | `nov,x,y` | float[] | novelty + map coords per node (merges: subtree centroid) |
 | `tx` | float[] | layout x 0–1 (leaves by x-rank, merges centered on children) |
 | `size` | int[] | subtree leaf count |
@@ -321,10 +322,18 @@ default, or euclid; anything else is 400):
 
 | Field | Type | Meaning |
 |---|---|---|
+| `px,py` | float[] | sampled map coords (member indices address these) |
 | `b1` | int | cycle rank at median scale |
 | `loops` | int[][] | member cycles as indices into the sampled set |
 | `bi,si` | int[] | branch/step identity per sampled point |
 | `has_void,void_x,void_y,void_r` | bool,float… | void ball (map units) |
+
+**`GET /api/topo_file?name=&view=&max=`** — the same surfaces over a saved
+journal (`view` is `loops` or `merge`, anything else 400; `max` caps loops
+at 6 by default): stride-samples the file's entries to 400 valid (finite-x/y)
+points exactly like the live views, returns the live-compatible shape plus
+`px,py` sampled coords, and rejects traversal/non-journal names (400) and
+missing files (404). Powers the immersive view's loop/void/basin overlays.
 
 **`GET /api/topo_mapper?bins=&overlap=`** — Mapper nerve:
 

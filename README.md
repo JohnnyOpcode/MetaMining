@@ -40,6 +40,12 @@ expedition behind an HTMX dashboard.
   graph, run timeline — with 2D/3D overlays, close-loop actions
   (teleport, corroborate, probe-next), and one-click research export
   (bundle JSON, CSV, PNG/SVG, methods paragraph).
+- **Immersive 3D**: `/fly.html` overlays up to 6 journals plus the live
+  run in one maneuverable three.js claim space (offline bundle, no
+  CDN) — branch trails, gold, KDE terrain, flow currents, guided
+  tours, topology drape, in-3D probing with strike feedback, run
+  controls, and shareable saved views. See
+  [docs/manual.md](docs/manual.md) §18.
 
 ![Live sim expedition filling the claim map](docs/images/demo.gif)
 

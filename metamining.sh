@@ -15,7 +15,9 @@ NOEMB=0
 ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) PORT="$2"; shift 2 ;;
+    --port)
+      [ $# -ge 2 ] || { echo "--port needs a value" >&2; exit 1; }
+      PORT="$2"; shift 2 ;;
     --no-embed) NOEMB=1; shift ;;
     stop) ACTION_STOP=1; shift ;;
     *) ARGS+=("$1"); shift ;;
@@ -27,10 +29,21 @@ our_proc() {
   pgrep -f "$1" >/dev/null 2>&1
 }
 
+kill_match() {
+  # $1 = port, $2 = pgrep pattern. Callers already matched it; fuser may be missing.
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -k "$1/tcp" >/dev/null 2>&1 || true
+  else
+    for pid in $(pgrep -f "$2" 2>/dev/null); do
+      kill "$pid" 2>/dev/null || true
+    done
+  fi
+}
+
 if [ "${ACTION_STOP:-0}" = "1" ]; then
   [ "$NOEMB" = "0" ] && [ "$EMB_PORT" != "$PORT" ] && {
     if our_proc "llama-server.*--port $EMB_PORT"; then
-      fuser -k "$EMB_PORT/tcp" >/dev/null 2>&1 || true
+      kill_match "$EMB_PORT" "llama-server.*--port $EMB_PORT"
       echo "stopped embed server ($EMB_PORT)"
     else
       echo "nothing of ours on $EMB_PORT"
@@ -38,7 +51,7 @@ if [ "${ACTION_STOP:-0}" = "1" ]; then
   }
   if our_proc "bin/metamining.*--port $PORT" \
     || our_proc "bin/metamining$"; then
-    fuser -k "$PORT/tcp" >/dev/null 2>&1 || true
+    kill_match "$PORT" "bin/metamining"
     echo "stopped metamining ($PORT)"
   else
     echo "nothing of ours on $PORT"

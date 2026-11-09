@@ -1123,6 +1123,53 @@ def self_test() raises -> Int:
         "journal_file name restrict",
         fails,
     )
+    var tf_ok = False
+    var tfm_ok = False
+    if journal != "":
+        var tf = http_get(url, "/api/topo_file?name=" + journal + "&view=loops", "")
+        if tf.ok and tf.status == 200:
+            try:
+                var d = parse_json(tf.body)
+                var r = doc_root(d)
+                var tn = Int(doc_onum(d, r, "n"))
+                tf_ok = (
+                    tn >= 0
+                    and doc_len(d, doc_find(d, r, "bi")) == tn
+                    and doc_len(d, doc_find(d, r, "px")) == tn
+                    and doc_len(d, doc_find(d, r, "py")) == tn
+                )
+            except:
+                var _e = 0
+        var tfm = http_get(
+            url, "/api/topo_file?name=" + journal + "&view=merge", ""
+        )
+        if tfm.ok and tfm.status == 200:
+            try:
+                var d = parse_json(tfm.body)
+                var r = doc_root(d)
+                var tn = Int(doc_onum(d, r, "n"))
+                tfm_ok = tn >= 0 and doc_len(d, doc_find(d, r, "basin")) == tn
+            except:
+                var _e = 0
+    e2e_check(tf_ok, "topo_file loops shape", fails)
+    e2e_check(tfm_ok, "topo_file merge shape", fails)
+    var tf_view = http_get(
+        url, "/api/topo_file?name=" + journal + "&view=bogus", ""
+    )
+    var tf_trav = http_get(url, "/api/topo_file?name=..%2Fsecret&view=loops", "")
+    var tf_missing = http_get(
+        url, "/api/topo_file?name=journal_nope.json&view=loops", ""
+    )
+    e2e_check(
+        tf_view.ok
+        and tf_view.status == 400
+        and tf_trav.ok
+        and tf_trav.status == 400
+        and tf_missing.ok
+        and tf_missing.status == 404,
+        "topo_file rejects",
+        fails,
+    )
     var stp1 = http_get(url, "/api/step?branch=0&step=1", "")
     var step_ok = False
     if stp1.ok and stp1.status == 200:
@@ -2232,6 +2279,20 @@ def self_test() raises -> Int:
         except:
             var _e = 0
     e2e_check(cust_step_ok, "archive custom fields", fails)
+    var keepx = http_get(url, "/api/step?branch=0&step=1", "")
+    var keepx_ok = False
+    if keepx.ok and keepx.status == 200:
+        try:
+            var d = parse_json(keepx.body)
+            var r = doc_root(d)
+            keepx_ok = (
+                doc_onum(d, r, "x") == 10.0
+                and doc_onum(d, r, "y") == 20.0
+                and doc_onum(d, r, "z") == 30.0
+            )
+        except:
+            var _e = 0
+    e2e_check(keepx_ok, "replace load keeps file coords", fails)
     var probe = String("journals/journal_19990101_000000_f2e2.json")
     _ = file_write_all(probe, "not json {")
     var cj = http_get(url, "/api/journals", "")

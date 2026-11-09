@@ -143,6 +143,9 @@ button, .btn {
   white-space: nowrap;
 }
 button:hover { border-color: var(--gold-deep); }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--gold); outline-offset: 1px;
+}
 button.on { background: var(--teal); border-color: var(--teal); color: #0e1116; font-weight: 700; }
 button.tour { border-color: var(--gold-deep); color: var(--gold); }
 button.tour:hover { background: var(--gold-deep); color: #fff; }
@@ -221,7 +224,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 </script>
 </head>
 <body>
-<canvas id="scene"></canvas>
+<canvas id="scene" role="img" aria-label="3D claim space. Press F for fly mode, then WASD or arrow keys to move, Q and E for down and up, H hides the panels."></canvas>
 
 <header class="topbar">
   <a class="back" href="/index.html">← Dashboard</a>
@@ -306,6 +309,7 @@ button:disabled { opacity: 0.4; cursor: default; }
   <div class="kv"><span class="k">gold</span><b id="d-gold">—</b></div>
   <div class="txt" id="d-text"></div>
   <button class="flyto" id="d-flyto" type="button">Fly camera here</button>
+  <button class="flyto" id="d-dash" type="button">Open in dashboard</button>
 </aside>
 
 <footer id="deck" aria-label="Flight deck">
@@ -321,7 +325,7 @@ button:disabled { opacity: 0.4; cursor: default; }
     <button id="btn-tour-front" type="button" class="tour" title="Visit each branch frontier">Frontiers</button>
     <button id="btn-tour-doc" type="button" class="tour" title="Auto-directed documentary of the dig">Documentary</button>
     <button id="btn-tour-stop" type="button" title="Stop tour (Esc)" disabled>Stop</button>
-    <span id="tour-read"></span>
+    <span id="tour-read" role="status"></span>
   </div>
   <div class="sep"></div>
   <div class="grp">
@@ -379,8 +383,9 @@ button:disabled { opacity: 0.4; cursor: default; }
 
 <div id="doc-cap" aria-live="polite"><div class="act" id="doc-act"></div><h3 id="doc-title"></h3><p id="doc-body"></p></div>
 
-<div id="err" hidden><strong>Immersive view failed to start.</strong><pre id="err-text"></pre></div>
+<div id="err" role="alert" hidden><strong>Immersive view failed to start.</strong><pre id="err-text"></pre></div>
 
+<script src="./kde.js"></script>
 <script type="module" src="./fly.js"></script>
 </body>
 </html>

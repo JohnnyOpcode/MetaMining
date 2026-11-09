@@ -31,6 +31,7 @@
   <div class="backend" id="backend-label">sim backend</div>
   <button id="guide-btn" type="button" data-tip="Field guide: how MetaMining works">Guide</button>
   <button id="archive-btn" type="button" data-tip="Browse and load saved expedition journals">Archive</button>
+  <a class="fly-link" href="/fly.html" target="_blank" rel="noopener" data-tip="Open the immersive 3D claim space: multi-journal compare and flythroughs">Immersive 3D</a>
 </header>
 <div class="done-banner" id="done-banner" hidden>
   <div>
@@ -319,6 +320,9 @@
       </div>
       <div class="shape-ctls" id="shape-ctls-loops" hidden>
         <label class="check"><input id="shape-loops-ol" type="checkbox" checked> Overlay loops on map</label>
+        <label>Loop <select id="shape-looppick" data-tip="Target loop for the immersive flythrough"></select></label>
+        <button id="shape-flyloop" type="button" data-tip="Open the immersive view and thread this loop">Fly this loop</button>
+        <button id="shape-flyvoid" type="button" data-tip="Open the immersive view and dive the void chamber">Fly into void</button>
       </div>
       <div class="shape-ctls" id="shape-ctls-density" hidden>
         <label class="check"><input id="shape-contour-ol" type="checkbox" checked> Contour overlay on map</label>
@@ -418,7 +422,7 @@
   </section>
 </main>
 <div class="overlay" id="node-modal" hidden>
-  <div class="modal" role="dialog" aria-label="Finding detail">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Finding detail">
     <div class="modal-head">
       <div>
         <strong id="modal-title">Finding</strong>
@@ -437,6 +441,7 @@
       <div class="node-copies">
         <button id="modal-copy-raw" type="button">Copy raw</button>
         <button id="modal-copy-social" type="button">Copy social</button>
+        <button id="modal-fly" type="button" data-tip="Open this finding in immersive 3D">Fly to 3D</button>
       </div>
       <div class="node-nav">
         <button id="modal-prev" type="button">Prev step</button>
@@ -446,7 +451,7 @@
   </div>
 </div>
 <div class="overlay" id="archive-modal" hidden>
-  <div class="modal wide" role="dialog" aria-label="Journal archive">
+  <div class="modal wide" role="dialog" aria-modal="true" aria-label="Journal archive">
     <div class="modal-head">
       <div>
         <strong>Journal archive</strong>
@@ -479,7 +484,7 @@
   </div>
 </div>
 <div class="overlay" id="guide-modal" hidden>
-  <div class="modal" role="dialog" aria-label="Field guide">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Field guide">
     <div class="modal-head">
       <strong>Field guide: MetaMining</strong>
       <button id="guide-close" type="button">Close</button>
@@ -507,6 +512,7 @@
 </div>
 <div id="toasts" aria-live="polite"></div>
 <div id="sel-popup" hidden><button id="sel-copy" type="button">Copy selection for social</button></div>
+<script src="/kde.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

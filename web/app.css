@@ -657,6 +657,19 @@ button.mini-copy.social { color: var(--gold); border-color: var(--gold-deep); }
 }
 #archive-btn:hover { color: var(--text); border-color: var(--gold-deep); }
 
+.top .fly-link {
+  padding: 6px 14px;
+  font-size: 12px;
+  background: var(--panel);
+  color: var(--dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  white-space: nowrap;
+  z-index: 1;
+  text-decoration: none;
+}
+.top .fly-link:hover { color: var(--text); border-color: var(--gold-deep); }
+
 #load-journals-btn {
   padding: 6px 12px;
   font-size: 12px;

@@ -23,8 +23,22 @@ cd "$(dirname "$0")"
 
 GGUF_URL="https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
 GGUF_FILE="models/nomic-embed-text-v1.5.Q8_0.gguf"
+# Pinned from the HuggingFace paths-info API (lfs oid = sha256 of bytes).
+# If upstream republishes the file, set EMBED_SKIP_VERIFY=1 once and
+# re-pin from the API response.
+GGUF_SHA256="3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"
+GGUF_SIZE=146146432
 TOOLS_DIR="tools/llama.cpp"
 PORT="${EMBED_PORT:-8080}"
+
+verify_gguf() {
+  [ -s "$GGUF_FILE" ] || return 1
+  [ -n "${EMBED_SKIP_VERIFY:-}" ] && return 0
+  local sz
+  sz=$(stat -c%s "$GGUF_FILE" 2>/dev/null || stat -f%z "$GGUF_FILE" 2>/dev/null || echo 0)
+  [ "$sz" = "$GGUF_SIZE" ] || return 1
+  printf '%s  %s\n' "$GGUF_SHA256" "$GGUF_FILE" | sha256sum -c - >/dev/null 2>&1
+}
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "need $1 on PATH" >&2; exit 1; }; }
 
@@ -122,6 +136,7 @@ do_setup() {
   [ "$(uname -s)" = "Linux" ] || echo "warning: not Linux, the ubuntu binary may not run" >&2
   [ "$(uname -m)" = "x86_64" ] || echo "warning: not x86_64, the binary may not run" >&2
   need curl
+  need sha256sum
   mkdir -p tools models
   FLAVOR=$(want_flavor)
   case "$FLAVOR" in
@@ -139,6 +154,8 @@ do_setup() {
     URLS=$(latest_llama_urls "$FLAVOR")
     [ -n "$URLS" ] || { echo "could not find a llama.cpp $FLAVOR ubuntu-x64 tarball" >&2; exit 1; }
     rm -rf "$TOOLS_DIR" && mkdir -p "$TOOLS_DIR"
+    STAGE=$(mktemp -d -t metamining-embed.XXXXXX)
+    trap 'rm -rf "$STAGE"' RETURN
     n=0
     while IFS= read -r ZIP_URL; do
       [ -n "$ZIP_URL" ] || continue
@@ -146,18 +163,17 @@ do_setup() {
       echo "archive $n: $ZIP_URL"
       case "$ZIP_URL" in
         *.zip)
-          curl -fSL --retry 3 -o /tmp/llama-bin.zip "$ZIP_URL"
+          curl -fSL --retry 3 -o "$STAGE/llama-bin.zip" "$ZIP_URL"
           if command -v unzip >/dev/null 2>&1; then
-            unzip -q -o /tmp/llama-bin.zip -d "$TOOLS_DIR"
+            unzip -q -o "$STAGE/llama-bin.zip" -d "$TOOLS_DIR"
           else
-            python3 -c "import zipfile; zipfile.ZipFile('/tmp/llama-bin.zip').extractall('$TOOLS_DIR')"
+            need python3
+            python3 -c "import zipfile; zipfile.ZipFile('$STAGE/llama-bin.zip').extractall('$TOOLS_DIR')"
           fi
-          rm -f /tmp/llama-bin.zip
           ;;
         *)
-          curl -fSL --retry 3 -o /tmp/llama-bin.tgz "$ZIP_URL"
-          tar xzf /tmp/llama-bin.tgz -C "$TOOLS_DIR"
-          rm -f /tmp/llama-bin.tgz
+          curl -fSL --retry 3 -o "$STAGE/llama-bin.tgz" "$ZIP_URL"
+          tar xzf "$STAGE/llama-bin.tgz" -C "$TOOLS_DIR"
           ;;
       esac
     done <<EOF
@@ -176,13 +192,18 @@ EOF
     echo "--- llama.cpp already present: $SRV (delete $TOOLS_DIR to re-fetch)"
     [ -f "$TOOLS_DIR/.flavor" ] || echo "$FLAVOR" >"$TOOLS_DIR/.flavor"
   fi
-  if [ -s "$GGUF_FILE" ]; then
-    echo "--- model already present: $GGUF_FILE ($(du -h "$GGUF_FILE" | cut -f1))"
+  if verify_gguf; then
+    echo "--- model already present and verified: $GGUF_FILE ($(du -h "$GGUF_FILE" | cut -f1))"
   else
     echo "--- model: downloading Q8_0 (~140MB, resumable)"
-    curl -fSL --retry 3 -C - -o "$GGUF_FILE" "$GGUF_URL"
+    curl -fSL --retry 3 -C - -o "$GGUF_FILE" "$GGUF_URL" || rm -f "$GGUF_FILE"
+    if ! verify_gguf; then
+      echo "--- resume produced a bad file, retrying fresh" >&2
+      rm -f "$GGUF_FILE"
+      curl -fSL --retry 3 -o "$GGUF_FILE" "$GGUF_URL"
+      verify_gguf || { echo "model failed size/sha256 check (override once: EMBED_SKIP_VERIFY=1)" >&2; exit 1; }
+    fi
   fi
-  [ -s "$GGUF_FILE" ] || { echo "model download failed" >&2; exit 1; }
   echo "--- smoke: $($SRV --version 2>&1 | head -1)"
   echo
   echo "ready. 1) ./embed-setup.sh serve"

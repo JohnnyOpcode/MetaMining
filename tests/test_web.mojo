@@ -1,9 +1,10 @@
 """Structural web tests: every control wired, every fetch routed.
 
 Pure-static cross-reference between web/index.html, web/app.js, and the
-Mojo route table. Dynamic lookups (getElementById(var), fetch(url)) are
-skipped by construction; the reverse direction (every id referenced
-somewhere) covers existence.
+Mojo route table, plus the same coverage for the immersive view
+(web/fly.html, web/fly.js). Dynamic lookups (getElementById(var),
+fetch(url)) are skipped by construction; the reverse direction (every
+id referenced somewhere) covers existence.
 """
 
 from std.testing import assert_equal, assert_true
@@ -388,10 +389,129 @@ def test_gold_ball_scale() raises:
     print("gold ball scale ok")
 
 
+def test_fly_ids_exist() raises:
+    var js = file_read_all("web/fly.js")
+    var html = file_read_all("web/fly.html")
+    assert_true(js.byte_length() > 10000)
+    assert_true(html.byte_length() > 1000)
+    var ids = _html_ids(html)
+    assert_true(len(ids) > 40)
+    var idset = Dict[String, Bool]()
+    for i in range(len(ids)):
+        idset[ids[i]] = True
+    var jb = _bytes(js)
+    var missing = List[String]()
+    var lits = _call_lits(jb, "getElementById")
+    var dlits = _call_lits(jb, "$")
+    for i in range(len(dlits)):
+        lits.append(dlits[i])
+    for i in range(len(lits)):
+        var lit = lits[i]
+        if lit.endswith("+"):
+            var pre = _drop_last(lit)
+            var any_hit = False
+            for k in range(len(ids)):
+                if ids[k].startswith(pre):
+                    any_hit = True
+                    break
+            if not any_hit:
+                missing.append(lit)
+            continue
+        try:
+            _ = idset[lit]
+        except:
+            missing.append(lit)
+    for i in range(len(missing)):
+        print("fly missing id: " + missing[i])
+    assert_equal(len(missing), 0)
+    print("fly ids exist ok (" + String(len(ids)) + " ids, " + String(len(lits)) + " lookups)")
+
+
+def test_fly_fetches_routed() raises:
+    var js = file_read_all("web/fly.js")
+    var html = file_read_all("web/fly.html")
+    var srv = file_read_all("src/metamining/server.mojo")
+    var js_lits = _scan_strings(js)
+    var html_lits = _scan_strings(html)
+    var srv_lits = _scan_strings(srv)
+    var paths = List[String]()
+    for lit in js_lits.keys():
+        if lit.startswith("/api/"):
+            var p = _strip_query(lit)
+            if p == "/api/":
+                continue
+            var dup = False
+            for k in range(len(paths)):
+                if paths[k] == p:
+                    dup = True
+            if not dup:
+                paths.append(p)
+    for lit in html_lits.keys():
+        if lit.startswith("/api/"):
+            var p = _strip_query(lit)
+            if p == "/api/":
+                continue
+            var dup = False
+            for k in range(len(paths)):
+                if paths[k] == p:
+                    dup = True
+            if not dup:
+                paths.append(p)
+    assert_true(len(paths) > 5)
+    var missing = List[String]()
+    for i in range(len(paths)):
+        try:
+            _ = srv_lits[paths[i]]
+        except:
+            missing.append(paths[i])
+    for i in range(len(missing)):
+        print("fly unrouted: " + missing[i])
+    assert_equal(len(missing), 0)
+    print("fly fetches routed ok (" + String(len(paths)) + " paths)")
+
+
+def test_fly_ids_referenced() raises:
+    var js = file_read_all("web/fly.js")
+    var html = file_read_all("web/fly.html")
+    var js_lits = _scan_strings(js)
+    var js_keys = _keys(js_lits)
+    var ids = _html_ids(html)
+    # Documented anchors: styling-only containers and labels never
+    # looked up by id (wired via CSS or element content instead).
+    var anchors = List[String]()
+    anchors.append("sheet-btns")
+    anchors.append("err")
+    anchors.append("deck")
+    anchors.append("compare-table")
+    var dead = List[String]()
+    for i in range(len(ids)):
+        var anchored = False
+        for a in range(len(anchors)):
+            if anchors[a] == ids[i]:
+                anchored = True
+        if anchored:
+            continue
+        try:
+            _ = js_lits[ids[i]]
+            continue
+        except:
+            pass
+        if _has_prefix(js_keys, ids[i]):
+            continue
+        dead.append(ids[i])
+    for i in range(len(dead)):
+        print("fly dead id: " + dead[i])
+    assert_equal(len(dead), 0)
+    print("fly ids referenced ok")
+
+
 def main() raises:
     test_ids_exist()
     test_fetches_routed()
     test_ids_referenced()
+    test_fly_ids_exist()
+    test_fly_fetches_routed()
+    test_fly_ids_referenced()
     test_scatter_hidden_hint()
     test_gold_ball_scale()
     print("ALL WEB TESTS PASSED")

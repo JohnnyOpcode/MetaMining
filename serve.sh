@@ -11,12 +11,25 @@ export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}"
 PORT=8000
 ARGS=()
 while [ $# -gt 0 ]; do
-  if [ "$1" = "--port" ]; then PORT="$2"; shift 2; else ARGS+=("$1"); shift; fi
+  if [ "$1" = "--port" ]; then
+    [ $# -ge 2 ] || { echo "--port needs a value" >&2; exit 1; }
+    PORT="$2"; shift 2
+  else ARGS+=("$1"); shift; fi
 done
+kill_port() {
+  # $1 = port. Callers already verified it is our proc; fuser may be missing.
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -k "$1/tcp" >/dev/null 2>&1 || true
+  else
+    for pid in $(pgrep -f "bin/metamining" 2>/dev/null); do
+      kill "$pid" 2>/dev/null || true
+    done
+  fi
+}
 if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q ":$PORT "; then
   if pgrep -f "bin/metamining.*--port $PORT" >/dev/null 2>&1 || pgrep -f "bin/metamining$" >/dev/null 2>&1; then
     echo "stale metamining on $PORT - stopping it first"
-    fuser -k "$PORT/tcp" >/dev/null 2>&1 || true
+    kill_port "$PORT"
     sleep 1
   else
     echo "port $PORT is busy with something else - refusing to kill it" >&2

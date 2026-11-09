@@ -13,7 +13,7 @@ badge, per-panel badges, and the completion banner.
 ### Start the server
 
 ```sh
-cd /home/dev/MetaMining
+cd MetaMining
 ./metamining.sh            # embed server + MetaMining on http://127.0.0.1:8000
 ```
 
@@ -260,7 +260,7 @@ every 12 s). Five are server-computed; density is client-side:
 |---|---|---|
 | Merge tree | Novelty peaks joining downward as the level drops (gold rings = peaks) | each peak is a distinct paydirt hill; **Basin tint** recolors the map by which peak each point drains to; basin picker + **Teleport here** / **Corroborate peak** act on the selected hill |
 | Barcode + Betti | Persistence barcode over vec-space distance (H0 teal, H1 amber, H2 violet; `∞` = never dies) plus b0/b1/b2-vs-scale curves | long H1 bars = real repetition rings, short ones = noise; **Metric** switches cosine/euclid; **Confidence** bolds resampling-stable bars |
-| Loops + void | Loop member cycles at the median-distance scale, dashed ring for a void | closed polylines are branches circling the same ground — warp or teleport them; the void ring marks an unexplored chamber |
+| Loops + void | Loop member cycles at the median-distance scale, dashed ring for a void | closed polylines are branches circling the same ground — warp or teleport them; the void ring marks an unexplored chamber; loop picker + **Fly this loop** / **Fly into void** stage the stop and open the immersive view threading it |
 | Density + contours | Gaussian KDE heat + iso-contours (bandwidth 5 map units) | contour nests are over-dug ground; **Suggest probe** marks the next `P?` target (void or sparsest gap), **Probe it** teleports a branch there; also feeds **Z: Density** in 3D |
 | Mapper graph | Mapper nerve over the novelty lens (node size = cluster size, color = lens) | flares and branches in the nerve are exploration fronts; **Bins**/**Overlap** reshape the cover (8/0.4 is a good default) |
 | Timeline | b0/b1/b2 ribbons over cumulative run deciles | rising amber = loops forming; violet humps = voids opening then closing; complements the Betti strip |
@@ -573,16 +573,24 @@ self-test E2E); `./build.sh` rebuilds; `./run.sh` serves foreground;
 ## 13. HTTP API reference (for scripts)
 
 Reads (GET): `/api/state` (run state + live flag + API totals),
-`/api/findings`, `/api/journal` (+ `/api/journal_file`, `/api/journals`),
-`/api/models` (endpoint model list), `/api/log`, `/api/veins`, `/api/queue`,
+`/api/findings`, `/api/journal` (+ `/api/journal_file`, `/api/journals`
+with `pruned_total`),
+`/api/models` (endpoint model list), `/api/log?since=&limit=`,
+`/api/veins?since=&limit=`, `/api/queue`,
 `/api/search?q=`, `/api/tree` (genealogy), `/api/related`, `/api/step`,
 `/api/topo_merge`, `/api/topo_bars?metric=`, `/api/topo_conf?metric=`,
-`/api/topo_loops?max=`, `/api/topo_mapper?bins=&overlap=`, `/api/topo_time`,
+`/api/topo_loops?max=1..12`, `/api/topo_mapper?bins=1..24&overlap=0..0.9`,
+`/api/topo_time`,
 `/events` (SSE stream),
-`/frag/stats`, `/frag/threads`, `/frag/gold` (HTMX fragments). Writes (POST `/api/control`, form or JSON `action`):
+`/frag/stats`, `/frag/threads`, `/frag/gold` (HTMX fragments).
+Deletes: `DELETE /api/journal?name=` (one journal by basename; 400/404/500
+JSON). Writes (POST `/api/control`, form or JSON `action`):
 `start stop pause resume warp restart teleport persona tune boost autopop
-setmodel auto enqueue autoque clearqueue save` (`boost` takes
-`call_budget` plus optional `bid`). JSON example with the advanced knobs:
+setmodel auto enqueue autoque clearqueue queue_remove vein_remove save`
+(`boost` takes
+`call_budget` plus optional `bid`; `queue_remove`/`vein_remove` take `id`;
+`enqueue` rejects unknown `model` with 400 when the endpoint catalog is
+known). JSON example with the advanced knobs:
 
 ```json
 {"action":"start","concept":"...","branches":4,"steps":100,
@@ -729,3 +737,77 @@ robocopy exit codes ≥ 8 abort with an error. It copies everything,
 including `.venv/`, `tools/`, and `models/` — stop the server first
 so `veins.json` is settled.
 
+
+## 18. Immersive 3D view (`/fly.html`)
+
+The **Immersive 3D** dashboard pill opens a second page: a three.js
+scene (vendored offline, no CDN) that overlays journals in one shared
+3D claim space for compare and flythrough work.
+
+### Layers and compare
+
+- The roster overlays up to 6 journals plus a live-run layer (5 s
+  auto-pull), each in its own color, with per-layer toggles, solo,
+  and a concept/model/file filter.
+- LAYERS toggles: branch **Trails**, **Gold** markers, **Grid**,
+  ambient **Dust**, KDE **Terrain** mountains with contours and gold
+  halos, animated **Flow** currents along trails, and cluster
+  **Labels** (floating "N pts" tags on dense ground).
+- The Z axis switches between Novelty, PCA-Z, Coherence, and Density.
+- COMPARE holds per-journal stats with pairwise centroid/novelty
+  deltas, **Morph A→B** (tweens the 2nd visible layer out of the
+  1st's shape), and **Measure** (tap two findings for map gap plus
+  novelty delta).
+- Click a point for its detail card; double-click flies the camera
+  to it. The replay **Time** scrubber (plus 1×/2×/4× speeds) filters
+  every layer, the terrain growth, and the flow by step.
+
+### Cameras, tours, views
+
+- **Orbit** (drag/wheel/pan) and **Fly** (`F`, WASD + `Q`/`E`,
+  Shift boost, drag-look) cameras, plus Reset.
+- Guided tours: **Gold run**, **Frontiers**, and the
+  auto-directed **Documentary** (dig-site survey, gold veins, loop
+  threading, void dive, novelty summit) with caption cards.
+  **Lapse** replays history under a slow orbit. Stop (or Esc) ends
+  any tour. Tours lift above the terrain so cameras never clip rock.
+- **Views** saves named cameras to this browser; **Share** puts a
+  `#v=` link to the current camera in the address bar for
+  copy-paste. **H** toggles presentation mode (all chrome hidden).
+
+### Shape and probing
+
+- The SHAPE panel drapes a layer's topology over the space: loop
+  ring tubes, the void-chamber wireframe, basin tints with peak
+  beacons. The Stop picker plus **Fly there** threads a loop or
+  dives the void; clicking a ring/void in 3D picks it too.
+- **Probe it** steers the nearest branch (live layer preferred)
+  into the picked stop via the same teleport order as the
+  dashboard shape lab (§4). **Suggest** plants the beacon in the
+  sparsest surveyed gap; alt+click, long-press, or touch
+  double-tap hand-places it anywhere on the ground or terrain.
+  Drag the beacon to retarget (the watch follows, no refire).
+- A fired probe arms a watch radius (drawn as a ground ring) and
+  the live pull reports fresh landings inside it: beacon flash,
+  hit count, GOLD callouts, and a strike feed whose rows fly back
+  to each landing. Fired probes demote into numbered history
+  minis (last five). With no live run the beacon parks and says
+  so — start the run from the deck's **Run** group (Start uses
+  the server config; pause/resume/stop included) or the dashboard.
+- Esc clears selection, probe marker, measure line, and history
+  (in that order across presses).
+
+### Deep links and the dashboard bridge
+
+- `/fly.html?journal=a.json&journal=b.json&finding=1:14` loads the
+  named journals (up to 6) instead of the two newest and flies the
+  camera to finding b1 s14. A bare `?finding=` stays pending until
+  its layer loads.
+- The finding modal's **Fly to 3D** button stages branch/step (+ map
+  coords as fallback) and opens the matching deep link; each archive
+  row has a **3D** shortcut, and the fly detail card's **Open in
+  dashboard** returns via `/?journal=&finding=`, which loads the
+  session and opens the finding modal.
+- On narrow screens the roster and detail become toggle sheets
+  (Journals / Info buttons); flight keys (`F`, WASD/arrows, `Q`/`E`,
+  `H`) work from anywhere on the page.
