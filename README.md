@@ -2,7 +2,7 @@
 
 [![gate](https://github.com/JohnnyOpcode/MetaMining/actions/workflows/gate.yml/badge.svg)](https://github.com/JohnnyOpcode/MetaMining/actions/workflows/gate.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
-[![version](https://img.shields.io/badge/version-0.9.0-green)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-1.0.0-green)](CHANGELOG.md)
 [![youtube](https://img.shields.io/badge/YouTube-John_Kost-red?logo=youtube)](https://www.youtube.com/@johnkost2514)
 
 ![MetaMining claim map — surveyed points across the latent z-plane](docs/images/z_map.png)
@@ -432,7 +432,7 @@ the sim backend are built in.
 
 ## Version
 
-`./bin/metamining --version` prints the release (`0.9.0`). The version
+`./bin/metamining --version` prints the release (`1.0.0`). The version
 also ships in `/api/state`, every research-bundle manifest, and every
 saved journal/veins head, so published artifacts always name the build
 that produced them.

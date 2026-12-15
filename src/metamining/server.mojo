@@ -142,7 +142,7 @@ from metamining.sim import sim_embed
 from metamining.worker import branch_model_for, parse_models_list, personas, worker_main
 
 
-comptime MM_VERSION = "0.9.0"
+comptime MM_VERSION = "1.0.0"
 comptime FINDINGS_CAP = 8000
 comptime GOLD_AUTO_SIM = 0.5
 comptime GOLD_AUTO_LIVE = 0.8

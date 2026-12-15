@@ -566,7 +566,7 @@ numerics, concept, and key **inherit** the server default (so `--seed 42
 Model / Endpoint / Embed model **clear to empty** (= sim backend) — the GUI
 form always sends its fields, so "blank = sim" wins over any CLI default
 for those three. JSON API clients that *omit* a field inherit the server
-default for every field. `./test.sh` runs the full gate (12 suites +
+default for every field. `./test.sh` runs the full gate (13 suites +
 self-test E2E); `./build.sh` rebuilds; `./run.sh` serves foreground;
 `./metamining.sh` starts everything detached (embed server + app).
 

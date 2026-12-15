@@ -1,9 +1,11 @@
 # Changelog
 
 All notable changes to MetaMining, in Keep-a-Changelog format.
-The live version is `0.9.0` (`./bin/metamining --version`).
+The live version is `1.0.0` (`./bin/metamining --version`).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-15
 
 ### Added
 
@@ -116,7 +118,7 @@ The live version is `0.9.0` (`./bin/metamining --version`).
   `./test.sh`, actionable `mojo not found` guards in `build.sh` /
   `test.sh`, and a prerequisites box in the quickstart.
 - Portable release bundle: binary + Mojo runtime libs + `web/` + launcher
-  (`metamining-0.9.0-linux-x86_64.tar.gz`, boots standalone, verified
+  (`metamining-1.0.0-linux-x86_64.tar.gz`, boots standalone, verified
   with a sim smoke run).
 - `compose.yml` + `Dockerfile.embed`: app with a local llama.cpp
   embedding sidecar (Nomic Q8_0), pre-wired; `EMBED_HOST` support in
